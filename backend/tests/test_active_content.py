@@ -138,7 +138,7 @@ async def test_upload_counts_chunks_and_detail_previews_only_the_shown_version(c
     assert all("content" not in v and "current_content" not in s for s in listed for v in s["versions"])
     monkeypatch.setattr(catalog, "CONTENT_PREVIEW_CHARS", 40)
     detail = (await client.get(f"/api/v1/standards/{pk}", headers=admin)).json()
-    assert len(detail["current_content"]) == 40 < detail["current_content_length"]
+    assert len(detail["current_content"]) == 40 < detail["current_content_length"] and detail["current_content_truncated"]
     assert all("content" not in v for v in detail["versions"])
 
 
@@ -151,3 +151,91 @@ async def test_unreadable_upload_is_refused(client):
         files={"file": ("broken.pdf", b"%PDF-1.7 not really a pdf", "application/pdf")},
     )
     assert r.status_code == 422 and "could not be read" in r.text
+
+
+async def test_detail_without_a_current_version_previews_the_highest_and_flags_truncation(client, monkeypatch):
+    from app.api.v1 import catalog
+
+    admin = await login(client, "admin@demo.local")
+    text = "🔒 Encrypt data at rest. " * 4
+    r = await client.post(
+        "/api/v1/standards",
+        headers=admin,
+        json={"standard_id": "SEC-777", "name": "Emoji draft", "domain": "security", "content": text, "effective_date": "2027-01-01", "version": "10.0"},
+    )
+    assert r.status_code == 201, r.text[:200]
+    pk = r.json()["id"]
+    assert (await _upload(client, admin, pk, "9.0", "older.md", b"# Older draft\nUse TLS 1.2 everywhere.")).status_code == 201
+    monkeypatch.setattr(catalog, "CONTENT_PREVIEW_CHARS", len(text) - 1)
+    detail = (await client.get(f"/api/v1/standards/{pk}", headers=admin)).json()
+    assert detail["current_content"] == text[:-1] and detail["current_content_length"] == len(text) and detail["current_content_truncated"]
+    monkeypatch.setattr(catalog, "CONTENT_PREVIEW_CHARS", len(text))
+    detail = (await client.get(f"/api/v1/standards/{pk}", headers=admin)).json()
+    assert detail["current_content"] == text and not detail["current_content_truncated"]
+
+
+async def test_office_file_that_unpacks_past_the_limit_is_refused_quickly(client):
+    import io
+    import zipfile
+
+    from app.knowledge_base import ingest
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("word/document.xml", b"<w:p/>" * (ingest.MAX_UNPACKED_BYTES // 6 + 1))
+    data = buf.getvalue()
+    with pytest.raises(ingest.UnreadableDocument, match="unpacks to more than 40 MB"):
+        ingest.extract_text("bomb.docx", data)
+    admin, pk = await _standard(client)
+    start = time.monotonic()
+    r = await client.post(
+        f"/api/v1/standards/{pk}/documents",
+        headers=admin,
+        data={"version": "7.7", "effective_date": "2027-01-01"},
+        files={"file": ("bomb.docx", data, "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert r.status_code == 422 and "unpacks to more than 40 MB" in r.text and time.monotonic() - start < 10
+
+
+async def test_child_process_indexing_builds_the_same_chunks():
+    from datetime import date
+
+    from app.knowledge_base import index as ix
+
+    text = "\n\n".join(f"Rule {i}: TLS 1.2 TLS and private endpoints ✓ for zone-{i % 7}." for i in range(400))
+    args = ("SEC-901", "Transport", "security", "1.0", date(2024, 1, 1), "approved")
+    expected = ix.LocalHybridIndex().build_chunks(*args, text)
+    assert ix.LocalHybridIndex.make_chunks(*args, ix._unpack(await ix._build_in_child("Transport", text, "tester"))) == expected
+    for c in expected.values():
+        tokens = ix.tokenize(f"Transport {c.text}")
+        assert c.token_count == len(tokens) and c.tokens.count(" tls ") == tokens.count("tls") > 0
+
+
+async def test_large_approved_version_is_indexed_in_a_child_and_searchable(client, monkeypatch):
+    from datetime import date
+
+    from app.knowledge_base import index as ix
+
+    monkeypatch.setattr(ix, "IN_PROCESS_MAX_CHARS", 0)
+    author, pk = await _standard(client, "security.architect@demo.local")
+    body = b"# Zebra control\n\n" + b"\n\n".join(b"Zebracontrol %d: rotate keys every 90 days." % i for i in range(300))
+    r = await _upload(client, author, pk, "7.6", "zebra.md", body)
+    assert r.status_code == 201, r.text[:200]
+    v = next(v for v in r.json()["versions"] if v["version"] == "7.6")
+    admin = await login(client, "admin@demo.local")
+    r = await client.post(f"/api/v1/standards/{pk}/versions/{v['id']}/approve", headers=admin)
+    assert r.status_code == 200, r.text[:200]
+    assert next(x for x in r.json()["versions"] if x["version"] == "7.6")["chunk_count"] == v["chunk_count"]
+    hits = ix.get_index().search("zebracontrol rotate keys", as_of=date(2027, 1, 2))
+    assert hits and hits[0].chunk.version == "7.6"
+
+
+def test_version_text_is_stored_after_the_other_columns():
+    from sqlalchemy.dialects import sqlite
+    from sqlalchemy.schema import CreateTable
+
+    from app.models.entities import StandardVersion
+
+    ddl = str(CreateTable(StandardVersion.__table__).compile(dialect=sqlite.dialect()))
+    assert ddl.index("content TEXT") > ddl.index("approval_status") > ddl.index("chunk_count")

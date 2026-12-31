@@ -186,7 +186,7 @@ class StandardVersion(AuditMixin, Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     standard_pk: Mapped[str] = mapped_column(ForeignKey("standards.id", ondelete="CASCADE"), index=True)
     version: Mapped[str] = mapped_column(String(20))
-    content: Mapped[str] = mapped_column(Text, deferred=True)
+    content: Mapped[str] = mapped_column(Text, deferred=True, sort_order=1)
     source_file_name: Mapped[str | None] = mapped_column(String(300), nullable=True)
     source_format: Mapped[str | None] = mapped_column(String(20), nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)

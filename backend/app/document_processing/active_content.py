@@ -5,21 +5,18 @@ on reads it. Comments, raw-text elements, code blocks and escaped text never cou
 in seconds. Run as a module, it reads a file on stdin and prints 1 (active content) or 0, so the server checks uploads in a child process
 with a time and memory limit."""
 
-import asyncio
 import re
 import sys
-import weakref
-from collections import defaultdict
-from pathlib import Path
 
 import cmarkgfm
 from cmarkgfm.cmark import Options
 from selectolax.lexbor import LexborHTMLParser
 
+from app.core.child_process import child_slots, limit_memory, run_child
+
 SCAN_TIMEOUT_SECONDS = 10.0
 SCAN_SECONDS_PER_MB = 1.0
 SCAN_MEMORY_BYTES = 1536 * 1024 * 1024
-MAX_SCANS = 4
 ACTIVE_ELEMENTS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "form", "portal"}
 URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "codebase", "srcset", "ping"}
 ANIMATION = {"animate", "set", "animatemotion", "animatetransform"}
@@ -27,8 +24,6 @@ IMAGE_ELEMENTS = {"img", "image", "source"}
 RASTER = ("data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp", "data:image/bmp", "data:image/avif")
 _NOSCRIPT = re.compile(r"(</?)noscript(?=[\s/>]|$)", re.I)
 _CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.I)
-_BACKEND_DIR = Path(__file__).resolve().parents[2]
-_LIMITS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
 class ScanTooComplex(Exception):
@@ -119,47 +114,24 @@ def active_content(data: bytes, markdown: bool = False) -> bool:
     return any(_html_active(text) for text in _readings(data))
 
 
-def _slots(user: str) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
-    """At most MAX_SCANS checks run at once, and one per user, so one user's uploads cannot keep everyone else's waiting."""
-    loop = asyncio.get_running_loop()
-    if loop not in _LIMITS:
-        _LIMITS[loop] = (asyncio.Semaphore(MAX_SCANS), defaultdict(lambda: asyncio.Semaphore(1)))
-    total, per_user = _LIMITS[loop]
-    return per_user[user], total
-
-
 async def _run_child(data: bytes, markdown: bool, timeout: float) -> bytes:
-    proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "app.document_processing.active_content",
-        *(["--markdown"] if markdown else []),
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        cwd=_BACKEND_DIR,
-    )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(data), timeout)
+        code, out = await run_child("app.document_processing.active_content", ["--markdown"] if markdown else [], data, timeout)
     except TimeoutError:
-        proc.kill()
-        await proc.wait()
         raise ScanTooComplex from None
-    if proc.returncode != 0 or out.strip() not in (b"0", b"1"):
+    if code != 0 or out.strip() not in (b"0", b"1"):
         raise ScanTooComplex
     return out.strip()
 
 
 async def has_active_content(data: bytes, markdown: bool = False, user: str = "") -> bool:
     """Checks in a child process so no file can stall the server; the time limit grows with the file's size."""
-    own, total = _slots(user)
+    own, total = child_slots(user)
     async with own, total:
         out = await _run_child(data, markdown, SCAN_TIMEOUT_SECONDS + SCAN_SECONDS_PER_MB * len(data) / 1_048_576)
     return out == b"1"
 
 
 if __name__ == "__main__":
-    import resource
-
-    resource.setrlimit(resource.RLIMIT_AS, (SCAN_MEMORY_BYTES, SCAN_MEMORY_BYTES))
+    limit_memory(SCAN_MEMORY_BYTES)
     sys.stdout.write("1" if active_content(sys.stdin.buffer.read(), "--markdown" in sys.argv[1:]) else "0")

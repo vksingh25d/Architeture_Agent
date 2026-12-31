@@ -10,11 +10,11 @@ from app.api import serializers as S
 from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
-from app.core.versioning import current_standard_version, effective_template_version
+from app.core.versioning import current_standard_version, effective_template_version, version_key
 from app.document_processing.active_content import ScanTooComplex, has_active_content
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
-from app.knowledge_base.index import get_index, index_standard
+from app.knowledge_base.index import IndexingFailed, get_index, index_standard
 from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, read_standard_document
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
@@ -107,12 +107,12 @@ async def get_standard(standard_pk: str, db: AsyncSession = Depends(get_db), _: 
     s = await db.get(Standard, standard_pk)
     if s is None:
         raise NotFoundError("Standard not found")
-    shown = current_standard_version(s.versions) or (s.versions[-1] if s.versions else None)
+    shown = current_standard_version(s.versions) or max(s.versions, key=lambda v: version_key(v.version), default=None)
     preview, length = ("", 0)
     if shown is not None:
         text = func.substr(StandardVersion.content, 1, CONTENT_PREVIEW_CHARS)
         preview, length = (await db.execute(select(text, func.length(StandardVersion.content)).where(StandardVersion.id == shown.id))).one()
-    return {**S.standard(s), "current_content": preview, "current_content_length": length}
+    return {**S.standard(s), "current_content": preview, "current_content_length": length, "current_content_truncated": length > CONTENT_PREVIEW_CHARS}
 
 
 @router.post("/standards", status_code=201)
@@ -197,7 +197,7 @@ async def upload_standard_document(
     except ValueError:
         raise ValidationFailed("effective_date must be an ISO date (YYYY-MM-DD)") from None
     try:
-        fmt, text, chunk_count = await read_standard_document(file.filename or "upload", data)
+        fmt, text, chunk_count = await read_standard_document(file.filename or "upload", data, p.email)
     except UnreadableDocument as e:
         raise ValidationFailed(str(e)) from None
     if len(text.strip()) < 20:
@@ -220,9 +220,13 @@ async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncS
         raise ConflictError(f"Version {v.version} is {v.approval_status}, not draft")
     if v.created_by == p.email:
         raise ForbiddenError("A second standards manager must approve this version; authors cannot approve their own")
-    v.approval_status, v.modified_by = "approved", p.email
+    # Index before changing the row: SQLite rewrites a long version's whole text on update, which locks out readers until the commit.
     await db.refresh(v, attribute_names=["content"])
-    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
+    try:
+        chunk_count = await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content, user=p.email)
+    except IndexingFailed as e:
+        raise ValidationFailed(str(e)) from None
+    v.approval_status, v.modified_by, v.chunk_count = "approved", p.email, chunk_count
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -287,7 +291,7 @@ async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depen
     await db.refresh(s)
     for v in s.versions:
         await db.refresh(v, attribute_names=["content"])
-        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content, v.chunk_count)
+        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content, v.chunk_count, p.email)
     return S.standard(s)
 
 
