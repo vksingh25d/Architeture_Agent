@@ -94,6 +94,7 @@ async def get_architecture(architecture_id: str, db: AsyncSession = Depends(get_
     return {**S.architecture(arch), "evaluations": [S.evaluation(e) for e in evals], "history": [S.audit(h) for h in history]}
 
 
+@router.put("/{architecture_id}")
 @router.patch("/{architecture_id}")
 async def update_architecture(
     architecture_id: str, body: ArchitectureUpdate, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:write"))

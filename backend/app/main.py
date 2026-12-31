@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1 import architectures, catalog, evaluations, governance, platform
+from app.api.v1 import architectures, catalog, evaluations, governance, platform, spec_aliases
 from app.core.config import get_settings
 from app.core.database import SessionLocal, engine
 from app.core.errors import register_exception_handlers
@@ -49,7 +49,7 @@ app.add_middleware(
 )
 app.add_middleware(CorrelationIdMiddleware)
 register_exception_handlers(app)
-for r in (architectures.router, evaluations.router, governance.router, catalog.router, platform.router):
+for r in (architectures.router, evaluations.router, governance.router, catalog.router, platform.router, spec_aliases.router):
     app.include_router(r, prefix=settings.api_prefix)
 
 

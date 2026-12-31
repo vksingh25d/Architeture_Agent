@@ -238,6 +238,7 @@ _EDITABLE = {
 }
 
 
+@router.put("/standards/{standard_pk}")
 @router.patch("/standards/{standard_pk}")
 async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
     s = await db.get(Standard, standard_pk)
