@@ -165,9 +165,28 @@ async def compare(a_id: str, b_id: str, db: AsyncSession = Depends(get_db), _: P
         fs = (await db.execute(select(Finding).where(Finding.evaluation_id == eid))).scalars().all()
         findings[key] = {(f.rule_id or f.title): f for f in fs}
         out[key] = {**S.evaluation(ev), "scores": [S.score(s) for s in scores], "component_count": len((ev.canonical_model or {}).get("components", []))}
-    gaps = lambda fs: {k for k, f in fs.items() if f.evaluation_status in ("non_compliant", "partially_compliant")}  # noqa: E731
-    out["resolved"] = sorted(gaps(findings["a"]) - gaps(findings["b"]))
-    out["new_gaps"] = sorted(gaps(findings["b"]) - gaps(findings["a"]))
-    out["persisting"] = sorted(gaps(findings["a"]) & gaps(findings["b"]))
+    open_gaps = lambda fs: {  # noqa: E731
+        k for k, f in fs.items() if f.evaluation_status in ("non_compliant", "partially_compliant") and f.remediation_status not in ("waived", "resolved")
+    }
+    waived = lambda fs: {k for k, f in fs.items() if f.remediation_status == "waived"}  # noqa: E731
+    all_gaps = lambda fs: open_gaps(fs) | waived(fs)  # noqa: E731
+    out["resolved"] = sorted(all_gaps(findings["a"]) - all_gaps(findings["b"]))
+    out["new_gaps"] = sorted(all_gaps(findings["b"]) - all_gaps(findings["a"]))
+    out["persisting"] = sorted(open_gaps(findings["a"]) & open_gaps(findings["b"]))
+    out["waived"] = {k: sorted(waived(findings[k])) for k in ("a", "b")}
+    out["governance"] = {}
+    for key, eid in (("a", a_id), ("b", b_id)):
+        appr = (await db.execute(select(Approval).where(Approval.evaluation_id == eid).order_by(Approval.created_date))).scalars().all()
+        fs = findings[key].values()
+        out["governance"][key] = {
+            "decisions": [S.approval(x) for x in appr],
+            "reviewed_findings": sum(1 for f in fs if f.review_decision),
+            "waived_findings": sum(1 for f in fs if f.remediation_status == "waived"),
+            "open_blocking_findings": sum(
+                1
+                for f in fs
+                if f.is_mandatory and f.severity == "critical" and f.evaluation_status == "non_compliant" and f.remediation_status not in ("waived", "resolved")
+            ),
+        }
     out["score_delta"] = round((out["b"]["overall_score"] or 0) - (out["a"]["overall_score"] or 0), 1)
     return out

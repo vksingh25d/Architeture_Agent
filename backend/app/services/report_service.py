@@ -46,6 +46,17 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
         "gaps": [f for f in out_findings if f["evaluation_status"] in ("non_compliant", "partially_compliant")],
         "approvals": [S.approval(x) for x in approvals],
         "waivers": [S.waiver(w) for w in waivers],
+        "traceability_manifest": (ev.scoring_explanation or {}).get("manifest"),
+        "conflicts": (ev.scoring_explanation or {}).get("conflicts", []),
+        "open_blocking_findings": [
+            f["finding_ref"]
+            for f in out_findings
+            if f["is_mandatory"]
+            and f["severity"] == "critical"
+            and f["evaluation_status"] == "non_compliant"
+            and f["remediation_status"] not in ("waived", "resolved")
+        ],
+        "reviewed_findings": [f for f in out_findings if f["review_decision"]],
         "canonical_model": ev.canonical_model,
     }
 
@@ -64,7 +75,22 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 <h2>Compliance gaps</h2><table><tr><th>ID</th><th>Severity</th><th>Domain</th><th>Title</th><th>Status</th><th>Recommendation</th><th>Evidence</th></tr>
 {% for f in r.gaps %}<tr><td>{{ f.finding_ref }}</td><td class="{{ f.severity }}">{{ f.severity }}</td><td>{{ f.domain }}</td><td>{{ f.title }}<br><small>{{ f.description }}</small></td>
 <td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence|map(attribute='reference')|join(', ') }}</small></td></tr>{% endfor %}</table>
-<h2>Approvals</h2><ul>{% for a in r.approvals %}<li>{{ a.decision }} by {{ a.decided_by }} – {{ a.comments }}</li>{% else %}<li>No ARB decision yet.</li>{% endfor %}</ul>
+<h2>Traceability manifest</h2>{% set m = r.traceability_manifest %}{% if m %}
+<p>Evaluated on {{ m.evaluated_on }} · Template: {% if m.template %}{{ m.template.name }} ({{ m.template.code }}) v{{ m.template.version }}, effective {{ m.template.effective_from }}{% else %}{{ m.template_status }}{% endif %}</p>
+<table><tr><th>Standard</th><th>Name</th><th>Domain</th><th>Version applied</th><th>Effective</th><th>Status</th></tr>
+{% for s in m.standards %}<tr><td>{{ s.standard_id }}</td><td>{{ s.name or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.version or '–' }}</td><td>{{ s.effective_date or '–' }}</td><td>{{ s.status }}</td></tr>{% endfor %}</table>
+{% else %}<p>No manifest recorded for this evaluation.</p>{% endif %}
+<h2>ARB governance</h2>
+<p>{% if r.open_blocking_findings %}<span class="critical">Approval blocked by open mandatory critical findings: {{ r.open_blocking_findings|join(', ') }}</span>{% else %}No open mandatory critical findings.{% endif %}</p>
+<h3>Decisions</h3><table><tr><th>Decision</th><th>By</th><th>Role</th><th>Date</th><th>Comments</th><th>Conditions</th></tr>
+{% for a in r.approvals %}<tr><td>{{ a.decision }}</td><td>{{ a.decided_by }}</td><td>{{ a.decided_by_role }}</td><td>{{ a.created_date }}</td><td>{{ a.comments }}</td><td>{{ (a.conditions or [])|join('; ') }}</td></tr>{% else %}<tr><td colspan="6">No ARB decision yet.</td></tr>{% endfor %}</table>
+<h3>Waivers</h3><table><tr><th>Finding</th><th>Status</th><th>Reason</th><th>Compensating controls</th><th>Owner</th><th>Expiry</th><th>Requested by</th><th>Decided by</th><th>Decision comment</th></tr>
+{% for w in r.waivers %}<tr><td>{{ w.finding_ref }} {{ w.finding_title or '' }}</td><td>{{ w.status }}</td><td>{{ w.reason }}</td><td>{{ w.compensating_controls }}</td><td>{{ w.owner }}</td><td>{{ w.expiry_date }}</td><td>{{ w.created_by }}</td><td>{{ w.approved_by or '' }}</td><td>{{ w.decision_comment or '' }}</td></tr>{% else %}<tr><td colspan="9">No waivers.</td></tr>{% endfor %}</table>
+<h3>Finding reviews</h3><table><tr><th>Finding</th><th>Decision</th><th>Severity</th><th>Status</th><th>Remediation</th><th>Owner</th><th>Comment</th></tr>
+{% for f in r.reviewed_findings %}<tr><td>{{ f.finding_ref }} {{ f.title }}</td><td>{{ f.review_decision }}</td><td>{{ f.severity }}</td><td>{{ f.evaluation_status }}</td><td>{{ f.remediation_status }}</td><td>{{ f.assigned_owner or '' }}</td><td>{{ f.architect_comment or '' }}</td></tr>{% else %}<tr><td colspan="7">No findings reviewed yet.</td></tr>{% endfor %}</table>
+<h2>Evidence</h2><table><tr><th>Finding</th><th>Evidence</th></tr>
+{% for f in r.findings %}{% for e in f.evidence %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
+{% if r.conflicts %}<h2>Agent conflicts</h2><ul>{% for c in r.conflicts %}<li>{{ c.standard_id }}: {{ c.agents|join(' vs ') }} ({{ c.statuses|join(' / ') }}) – {{ c.resolution }}</li>{% endfor %}</ul>{% endif %}
 </body></html>""")
 
 
@@ -140,6 +166,51 @@ def to_xlsx(report: dict) -> bytes:
         for c in sheet[1]:
             c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="3F51B5")
     buf = io.BytesIO()
+    m = report.get("traceability_manifest") or {}
+    wsm = wb.create_sheet("Manifest")
+    tpl = m.get("template") or {}
+    wsm.append(["Evaluated on", m.get("evaluated_on")])
+    wsm.append(["Template", f"{tpl.get('name')} ({tpl.get('code')}) v{tpl.get('version')}" if tpl else m.get("template_status")])
+    wsm.append([])
+    wsm.append(["Standard", "Name", "Domain", "Version applied", "Effective", "Status"])
+    for st in m.get("standards", []):
+        wsm.append([st["standard_id"], st.get("name"), st.get("domain"), st.get("version"), st.get("effective_date"), st["status"]])
+    wsg = wb.create_sheet("Governance")
+    wsg.append(["Open blocking findings", ", ".join(report.get("open_blocking_findings", [])) or "None"])
+    wsg.append([])
+    wsg.append(["Decision", "By", "Role", "Date", "Comments", "Conditions"])
+    for a in report.get("approvals", []):
+        wsg.append([a["decision"], a["decided_by"], a.get("decided_by_role"), a.get("created_date"), a.get("comments"), "; ".join(a.get("conditions") or [])])
+    wsg.append([])
+    wsg.append(["Waiver finding", "Status", "Reason", "Compensating controls", "Owner", "Expiry", "Requested by", "Decided by", "Decision comment"])
+    for w in report.get("waivers", []):
+        wsg.append(
+            [
+                w.get("finding_ref"),
+                w["status"],
+                w["reason"],
+                w.get("compensating_controls"),
+                w.get("owner"),
+                str(w.get("expiry_date")),
+                w.get("created_by"),
+                w.get("approved_by"),
+                w.get("decision_comment"),
+            ]
+        )
+    wsg.append([])
+    wsg.append(["Reviewed finding", "Decision", "Severity", "Status", "Remediation", "Owner", "Comment"])
+    for f in report.get("reviewed_findings", []):
+        wsg.append(
+            [
+                f["finding_ref"],
+                f["review_decision"],
+                f["severity"],
+                f["evaluation_status"],
+                f["remediation_status"],
+                f.get("assigned_owner"),
+                f.get("architect_comment"),
+            ]
+        )
     wb.save(buf)
     return buf.getvalue()
 
