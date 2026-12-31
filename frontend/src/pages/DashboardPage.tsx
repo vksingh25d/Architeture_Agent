@@ -24,7 +24,7 @@ export default function DashboardPage() {
         actions={
           <TextField select size="small" label="Business domain" value={domain} onChange={(e) => setDomain(e.target.value)} sx={{ minWidth: 200 }}>
             <MenuItem value="">All domains</MenuItem>
-            {Object.keys(data.by_business_domain).map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+            {(data.business_domains ?? Object.keys(data.by_business_domain)).map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
           </TextField>
         } />
       <Grid container spacing={2.5}>
@@ -95,7 +95,7 @@ export default function DashboardPage() {
               <TableHead><TableRow><TableCell>Agent</TableCell><TableCell align="right">Runs</TableCell><TableCell align="right">Failed</TableCell><TableCell align="right">Avg ms</TableCell><TableCell align="right">Confidence</TableCell></TableRow></TableHead>
               <TableBody>
                 {data.agent_statistics.map((a) => (
-                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{Math.round(a.avg_confidence * 100)}%</TableCell></TableRow>
+                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{a.avg_confidence != null ? `${Math.round(a.avg_confidence * 100)}%` : '–'}</TableCell></TableRow>
                 ))}
               </TableBody>
             </Table>

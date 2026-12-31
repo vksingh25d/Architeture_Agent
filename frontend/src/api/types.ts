@@ -85,7 +85,7 @@ export interface Dashboard {
   totals: Record<string, number | null>; architecture_status: Record<string, number>; evaluation_status: Record<string, number>;
   approval_status: Record<string, number>; risk_counts: Record<string, number>; domain_compliance: { domain: string; average_score: number }[];
   compliance_trend: { date: string; average_score: number; count: number }[]; by_business_domain: Record<string, number>;
-  agent_statistics: { agent: string; runs: number; failed: number; avg_ms: number; avg_confidence: number }[];
+  agent_statistics: { agent: string; runs: number; failed: number; avg_ms: number; avg_confidence: number | null }[]; business_domains?: string[];
   top_gaps: { title: string; count: number }[]; recent_evaluations: Evaluation[];
 }
 export interface Adapters { environment: string; auth_mode: string; adapters: Record<string, string> }
