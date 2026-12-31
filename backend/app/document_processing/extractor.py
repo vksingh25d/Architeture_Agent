@@ -1,5 +1,7 @@
 """Turns an uploaded document into the canonical architecture model with confidence and source traceability."""
 
+import re
+
 from app.document_processing.classifier import classify, detect_protocol, properties_from_label
 from app.document_processing.parsers import (
     RawDiagram,
@@ -48,6 +50,18 @@ async def extract_raw(file_format: str, data: bytes, file_name: str) -> RawDiagr
     return diagram
 
 
+_CONNECTOR_TEXT = re.compile(
+    r"^\s*((https?|tls ?1\.[23]|mtls|grpc|amqps?|sftp|ftp|tcp|jdbc|odbc|smb|tds|oidc|saml|oauth ?2?|kafka|websockets?|wss|rest|soap|mqtt)"
+    r"[\s/,+&-]*)+\s*$|^\s*\w[\w ]{0,30}\s+(to|->|→)\s+\w[\w ]{0,30}\s*$",
+    re.I,
+)
+
+
+def is_connector_label(label: str) -> bool:
+    """Protocol-only text ("HTTPS", "TDS / OIDC") or connector text ("A to B") labels an arrow, not a component."""
+    return bool(_CONNECTOR_TEXT.match(label or ""))
+
+
 def normalize(raw: RawDiagram, architecture_id: str, document_id: str | None = None) -> CanonicalArchitecture:
     components: list[Component] = []
     externals: list[ExternalSystem] = []
@@ -66,6 +80,8 @@ def normalize(raw: RawDiagram, architecture_id: str, document_id: str | None = N
             target.append(Boundary(id=f"BND-{len(boundaries) + len(zones) + 1:03d}", name=shape.label, kind=kind))
             key_by_element[shape.element_id] = target[-1].id
             continue
+        if is_connector_label(shape.label):
+            continue
         ctype, layer, tech, confidence = classify(shape.label, shape.style)
         key = f"COMP-{len(components) + 1:03d}"
         key_by_element[shape.element_id] = key
@@ -80,7 +96,7 @@ def normalize(raw: RawDiagram, architecture_id: str, document_id: str | None = N
             confidence=round(confidence, 2),
             source=SourceRef(document_id=document_id, page=shape.page, element_id=shape.element_id, bbox=shape.bbox, extraction_method=raw.method),
             properties=properties_from_label(shape.label),
-            needs_clarification=confidence < LOW_CONFIDENCE,
+            needs_clarification=confidence < LOW_CONFIDENCE or ctype == "unknown",
         )
         components.append(comp)
         if ctype in ("external_system", "on_premises"):
