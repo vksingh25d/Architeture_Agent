@@ -19,6 +19,7 @@ from app.schemas.canonical import (
     Component,
     Connection,
     ExternalSystem,
+    ResolvedClarification,
     SourceRef,
 )
 
@@ -251,6 +252,9 @@ def apply_answers(model: CanonicalArchitecture, answers: dict) -> CanonicalArchi
                 continue
             upd = {"needs_clarification": False, "type": ctype, "layer": layer, "technology": tech, "properties": {**c.properties, "clarification": text}}
             model.components[i] = c.model_copy(update=upd)
+            model.resolved_clarifications.append(
+                ResolvedClarification(element_ref=c.id, answer=text, outcome=f"classified as {tech or ctype.replace('_', ' ')}")
+            )
     model.clarifications = [
         q.model_copy(update={"question": f"{q.question} {_UNCLASSIFIED.format(answer=answers[names[q.element_ref]]['answer'])}"})
         if q.element_ref in unresolved
@@ -288,7 +292,9 @@ def _mentioned(text: str, components: list) -> list:
 def _flows_from_answers(model: CanonicalArchitecture, isolated: list, answers: dict) -> None:
     """An answer about an isolated component that names another component of the diagram becomes a flow between them; "from X" means X sends."""
     pairs = {(c.source, c.target) for c in model.connections}
+    names = {c.id: c.name for c in model.components}
     for owner in isolated:
+        added: list[str] = []
         text = answers.get(owner.name.strip().lower(), {}).get("answer", "")
         mentioned = _mentioned(text, model.components) if text else []
         subjects = [c for c in mentioned if c in isolated] or [owner]
@@ -311,16 +317,6 @@ def _flows_from_answers(model: CanonicalArchitecture, isolated: list, answers: d
                         confidence=0.6,
                     )
                 )
-    names = {c.id: c.name.strip().lower() for c in model.components}
-    answered = {q.element_ref for q in model.clarifications if names.get(q.element_ref, q.element_ref.strip().lower()) in answers}
-    for i, c in enumerate(model.components):
-        if c.id in answered and c.needs_clarification:
-            text = answers[names[c.id]]["answer"]
-            ctype, layer, tech, _ = classify(text)
-            upd = {"needs_clarification": False, "properties": {**c.properties, "clarification": text}}
-            if ctype != "unknown":
-                upd.update(type=ctype, layer=layer, technology=tech)
-            model.components[i] = c.model_copy(update=upd)
-    model.clarifications = [q for q in model.clarifications if q.element_ref not in answered]
-    model.unknown_elements = [u for u in model.unknown_elements if u.strip().lower() not in answers]
-    return model
+                added.append(f"flow {names[source]} → {names[target]}" + (f" ({protocol})" if protocol else ""))
+        if added:
+            model.resolved_clarifications.append(ResolvedClarification(element_ref=owner.id, answer=text, outcome="added " + "; ".join(added)))

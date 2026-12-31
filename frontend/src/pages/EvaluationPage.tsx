@@ -341,6 +341,7 @@ function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['
   const answers = (arch as { clarification_answers?: Record<string, { answer: string; answered_at?: string }> } | undefined)?.clarification_answers ?? {};
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
+  const resolved = m.resolved_clarifications ?? [];
   const keyOf = (ref: string) => (m.components.find((c) => c.id === ref)?.name ?? ref).trim();
   const save = async (ref: string) => {
     try {
@@ -365,7 +366,15 @@ function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['
         );
       })}
       {error != null && <Alert severity="error">{errorMessage(error)}</Alert>}
-      {!m.clarifications.length && <Typography variant="body2" color="text.secondary">None. Every element was classified.</Typography>}
+      {!m.clarifications.length && (
+        <Typography variant="body2" color="text.secondary">{resolved.length ? 'No open questions.' : 'None. Every element was classified and connected.'}</Typography>
+      )}
+      {resolved.map((r, i) => (
+        <Alert key={`resolved-${i}`} severity="info" sx={{ mt: 1 }}>
+          <Typography variant="body2">This run used the saved answer for {keyOf(r.element_ref)}: {r.outcome}.</Typography>
+          <Typography variant="caption" display="block">Answer: {r.answer}</Typography>
+        </Alert>
+      ))}
     </Section>
   );
 }

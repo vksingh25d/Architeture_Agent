@@ -81,6 +81,7 @@ export interface CanonicalModel {
   architecture_id: string; title: string | null; components: CanonicalComponent[]; connections: CanonicalConnection[];
   trust_boundaries: Boundary[]; deployment_zones: Boundary[]; external_systems: { id: string; name: string; description: string | null }[];
   text_annotations: string[]; unknown_elements: string[]; clarifications: { element_ref: string; question: string; reason: string }[];
+  resolved_clarifications?: { element_ref: string; answer: string; outcome: string }[];
   extraction_confidence: number; extraction_methods: string[];
 }
 export interface Dashboard {

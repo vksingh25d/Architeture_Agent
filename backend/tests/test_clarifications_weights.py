@@ -16,6 +16,7 @@ def test_answer_reclassifies_element_and_closes_its_clarification():
     assert not out.clarifications and not out.unknown_elements
     assert not comp.needs_clarification and comp.type != "unknown"
     assert comp.properties["clarification"] == "Azure SQL Database holding report data"
+    assert [(r.element_ref, r.outcome.startswith("classified as")) for r in out.resolved_clarifications] == [("COMP-001", True)]
 
 
 async def test_clarification_answer_is_saved_and_cleared(client):
@@ -113,6 +114,7 @@ def test_answer_naming_a_flow_connects_the_isolated_component():
     assert not model.clarifications
     added = model.connections[-1]
     assert (added.source, added.target, added.protocol, added.encrypted) == ("COMP-001", "COMP-003", "HTTPS", True)
+    assert [(r.element_ref, r.outcome) for r in model.resolved_clarifications] == [("COMP-003", "added flow Inventory VM Service → Reporting Service (HTTPS)")]
 
 
 def test_answer_naming_no_component_keeps_the_isolated_question():
@@ -120,3 +122,33 @@ def test_answer_naming_no_component_keeps_the_isolated_question():
     flag_missing_connections(model, {"reporting service": {"answer": "It sends reports somewhere"}})
     assert len(model.connections) == 1 and len(model.clarifications) == 1
     assert "names no other component" in model.clarifications[0].question
+
+
+def test_non_answer_stays_open_when_another_component_is_isolated():
+    names = ["Warehouse User", "Warehouse Web App", "Widget Box", "Reporting Service"]
+    model = CanonicalArchitecture(
+        architecture_id="A",
+        components=[
+            Component(
+                id=f"COMP-00{i}",
+                name=n,
+                type="unknown" if n == "Widget Box" else "compute",
+                confidence=0.4 if n == "Widget Box" else 0.9,
+                needs_clarification=n == "Widget Box",
+            )
+            for i, n in enumerate(names, 1)
+        ],
+        connections=[
+            Connection(id="CONN-001", source="COMP-001", target="COMP-002", confidence=0.9),
+            Connection(id="CONN-002", source="COMP-002", target="COMP-003", confidence=0.9),
+        ],
+        clarifications=[Clarification(element_ref="COMP-003", question="What is 'Widget Box' (technology and role)?", reason="unmapped")],
+        unknown_elements=["Widget Box"],
+    )
+    answers = {"widget box": {"answer": "Unknown; the owner has not identified this component yet"}}
+    model = apply_answers(model, answers)
+    flag_missing_connections(model, answers)
+    assert model.components[2].needs_clarification and model.unknown_elements == ["Widget Box"]
+    assert [q.element_ref for q in model.clarifications] == ["COMP-003", "COMP-004"]
+    assert "does not name a technology" in model.clarifications[0].question and "Reporting Service" in model.clarifications[1].question
+    assert len(model.connections) == 2 and not model.resolved_clarifications
