@@ -62,3 +62,21 @@ def test_isolated_components_get_a_clarification():
     )
     flag_missing_connections(model)
     assert any("Lonely" in c.question for c in model.clarifications)
+
+
+def test_pdf_boxes_and_lines_become_flows():
+    from reportlab.pdfgen import canvas
+
+    from app.document_processing.parsers import parse_pdf
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(600, 300))
+    for x, name in ((40, "Orders API"), (360, "Azure SQL Database")):
+        c.rect(x, 120, 180, 60)
+        c.drawString(x + 10, 145, name)
+    c.line(220, 150, 360, 150)
+    c.drawString(270, 160, "TLS 1.2")
+    c.save()
+    raw = parse_pdf(buf.getvalue())
+    assert sorted(s.label for s in raw.shapes) == ["Azure SQL Database", "Orders API"]
+    assert len(raw.edges) == 1 and raw.edges[0].label == "TLS 1.2"

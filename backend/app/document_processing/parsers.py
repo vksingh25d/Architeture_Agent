@@ -2,6 +2,7 @@
 
 import html
 import io
+import logging
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -287,22 +288,65 @@ def parse_svg(data: bytes) -> RawDiagram:
     mark_svg_containers(diagram.shapes)
     nodes = [s for s in diagram.shapes if s.bbox and not s.is_container and not is_connector_label(s.label)]
     tags = [s for s in diagram.shapes if s.bbox and is_connector_label(s.label)]
+    segments = [(ends, bool(el.get("marker-start") and el.get("marker-end"))) for el in root.iter() if (ends := _svg_line_ends(el))]
+    diagram.edges += _link_shapes(nodes, tags, segments, "svg-edge", 1)
+    return diagram
+
+
+def _link_shapes(nodes: list[RawShape], tags: list[RawShape], segments, prefix: str, page: int, reach: float = 40) -> list[RawEdge]:
+    """Turns drawn lines into edges between the labelled shapes their two ends touch; a protocol label near the middle names the edge."""
+    edges: list[RawEdge] = []
     seen: set[tuple[str, str]] = set()
-    for el in root.iter():
-        ends = _svg_line_ends(el)
-        if not ends or len(nodes) < 2:
-            continue
+    if len(nodes) < 2:
+        return edges
+    for ends, both in segments:
         src = min(nodes, key=lambda s: _svg_distance(ends[0], s.bbox))
         dst = min(nodes, key=lambda s: _svg_distance(ends[1], s.bbox))
-        if src is dst or _svg_distance(ends[0], src.bbox) > 40 or _svg_distance(ends[1], dst.bbox) > 40 or (src.element_id, dst.element_id) in seen:
+        if src is dst or _svg_distance(ends[0], src.bbox) > reach or _svg_distance(ends[1], dst.bbox) > reach or (src.element_id, dst.element_id) in seen:
             continue
         seen.add((src.element_id, dst.element_id))
         mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
         tag = min(tags, key=lambda s: _svg_distance(mid, s.bbox), default=None)
-        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= 40 else ""
-        both = bool(el.get("marker-start") and el.get("marker-end"))
-        diagram.edges.append(RawEdge(f"svg-edge-{len(seen)}", src.element_id, dst.element_id, label, 1, both))
-    return diagram
+        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= reach else ""
+        edges.append(RawEdge(f"{prefix}-{len(seen)}", src.element_id, dst.element_id, label, page, both))
+    return edges
+
+
+def _pdf_vectors(data: bytes, diagram: RawDiagram) -> None:
+    """Reads boxes, their labels and the lines between them from a vector PDF, replacing the plain text lines of that page."""
+    import pdfplumber
+
+    from app.document_processing.extractor import is_connector_label
+
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page_no, page in enumerate(pdf.pages[:20], start=1):
+            boxes = [[r["x0"], r["top"], r["x1"] - r["x0"], r["bottom"] - r["top"]] for r in page.rects if r["width"] > 4 and r["height"] > 4]
+            if not boxes:
+                continue
+            texts: dict[int, list[str]] = {}
+            loose: list[dict] = []
+            for w in sorted(page.extract_words(), key=lambda w: (round(w["top"]), w["x0"])):
+                cx, cy = (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
+                inside = [i for i, b in enumerate(boxes) if b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]]
+                if inside:
+                    texts.setdefault(min(inside, key=lambda i: boxes[i][2] * boxes[i][3]), []).append(w["text"])
+                elif loose and abs(loose[-1]["top"] - w["top"]) < 2 and w["x0"] - loose[-1]["x1"] < 12:
+                    loose[-1].update(text=f"{loose[-1]['text']} {w['text']}", x1=w["x1"], bottom=max(loose[-1]["bottom"], w["bottom"]))
+                else:
+                    loose.append(dict(w))
+            free = [RawShape("", clean_label(w["text"]), "", page_no, [w["x0"], w["top"], w["x1"] - w["x0"], w["bottom"] - w["top"]]) for w in loose]
+            shapes = [
+                RawShape(f"pdf-p{page_no}-b{i}", label, "", page_no, boxes[i]) for i, t in sorted(texts.items()) if (label := clean_label(" ".join(t))[:150])
+            ]
+            if len(shapes) < 2:
+                continue
+            mark_svg_containers(shapes)
+            diagram.shapes = [s for s in diagram.shapes if s.page != page_no] + shapes
+            nodes = [s for s in shapes if not s.is_container and not is_connector_label(s.label)]
+            tags = [s for s in shapes + free if is_connector_label(s.label)]
+            segments = [(((p[0][0], p[0][1]), (p[-1][0], p[-1][1])), False) for seg in page.lines + page.curves if len(p := seg.get("pts") or []) >= 2]
+            diagram.edges += _link_shapes(nodes, tags, segments, f"pdf-p{page_no}-edge", page_no, reach=12)
+            diagram.method = "pdf_vector"
 
 
 def parse_pdf(data: bytes) -> RawDiagram:
@@ -324,6 +368,10 @@ def parse_pdf(data: bytes) -> RawDiagram:
                 diagram.shapes.append(RawShape(f"pdf-p{page_no}-l{idx}", line, "", page_no))
             else:
                 diagram.text.append(line)
+    try:
+        _pdf_vectors(data, diagram)
+    except Exception:  # noqa: BLE001 - vector reading is best effort; the text lines above still stand
+        logging.getLogger(__name__).warning("PDF vector reading failed; using text lines only", exc_info=True)
     return diagram
 
 
