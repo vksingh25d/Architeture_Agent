@@ -141,17 +141,26 @@ async def test_knowledge_search_and_standard_versioning(client):
                 "domain": "security",
                 "content": "All test widgets must use quantum-safe encryption everywhere.",
                 "effective_date": "2025-01-01",
-                "approval_status": "approved",
+                "approval_status": "draft",
             },
         )
     ).json()
+    assert "id" in std, std
     md = io.BytesIO(b"# v1.1\n\nTest widgets must use quantum-safe encryption and hardware attestation.")
     r = await client.post(
         f"/api/v1/standards/{std['id']}/documents",
         headers=ea,
-        data={"version": "1.1", "effective_date": "2025-06-01", "approval_status": "approved"},
+        data={"version": "1.1", "effective_date": "2025-06-01", "approval_status": "draft"},
         files={"file": ("std.md", md, "text/markdown")},
     )
-    assert r.status_code == 201 and r.json()["version"] == "1.1"
+    assert r.status_code == 201, r.text
+    admin_token = (await client.post("/api/v1/auth/demo-login", json={"email": "admin@demo.local"})).json()["access_token"]
+    admin = {"Authorization": f"Bearer {admin_token}"}
+    for v in r.json()["versions"]:
+        url = f"/api/v1/standards/{std['id']}/versions/{v['id']}/approve"
+        assert (await client.post(url, headers=ea)).status_code == 403
+        ap = await client.post(url, headers=admin)
+        assert ap.status_code == 200, ap.text
+    assert ap.json()["version"] == "1.1"
     hits = (await client.get("/api/v1/knowledge/search?q=quantum-safe hardware attestation", headers=ea)).json()["results"]
     assert hits[0]["standard_id"] == "TST-001" and hits[0]["version"] == "1.1"

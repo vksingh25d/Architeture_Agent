@@ -8,11 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import serializers as S
 from app.core.database import get_db
-from app.core.errors import ConflictError, NotFoundError, ValidationFailed
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.core.versioning import current_standard_version, effective_template_version
+from app.integrations.malware import get_scanner
 from app.knowledge_base.index import get_index
-from app.knowledge_base.ingest import STANDARD_DOMAINS, UnreadableDocument, extract_text
+from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, extract_text
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
 from app.services.audit import audit
@@ -103,7 +104,8 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
         raise ValidationFailed(f"Unknown domain '{body.domain}'", {"allowed": list(STANDARD_DOMAINS)})
     data = body.model_dump(exclude={"content"})
     s = Standard(description=body.content.split("\n")[0][:500], created_by=p.email, modified_by=p.email, **data)
-    s.versions = [StandardVersion(version=body.version, content=body.content, effective_date=body.effective_date, approval_status=body.approval_status)]
+    _no_self_approval(body.approval_status)
+    s.versions = [StandardVersion(version=body.version, content=body.content, effective_date=body.effective_date, approval_status=body.approval_status, created_by=p.email, modified_by=p.email)]
     db.add(s)
     await db.flush()
     s.versions[0].chunk_count = get_index().upsert_standard(
@@ -123,6 +125,7 @@ async def add_standard_version(
     s = await db.get(Standard, standard_pk)
     if s is None:
         raise NotFoundError("Standard not found")
+    _no_self_approval(body.approval_status)
     return await _add_version(db, s, body.version, body.content, body.effective_date, body.approval_status, p, None, None)
 
 
@@ -144,6 +147,16 @@ async def upload_standard_document(
         raise ValidationFailed("File exceeds 20 MB")
     if approval_status not in ("draft", "approved", "retired"):
         raise ValidationFailed("approval_status must be draft, approved or retired")
+    _no_self_approval(approval_status)
+    fname = file.filename or "upload"
+    ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
+    if ext not in SUPPORTED_FORMATS:
+        raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", {"allowed": list(SUPPORTED_FORMATS)})
+    scan_status, scan_message = await get_scanner().scan(data, fname)
+    if scan_status == "infected":
+        await audit(db, p.email, "standard.document_rejected", "standard", s.id, {"file_name": fname, "scan_message": scan_message})
+        await db.commit()
+        raise ValidationFailed("The document was rejected by the malware scan")
     try:
         eff = date.fromisoformat(effective_date)
     except ValueError:
@@ -155,6 +168,34 @@ async def upload_standard_document(
     if len(text.strip()) < 20:
         raise ValidationFailed("No extractable text in the document")
     return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt)
+
+
+def _no_self_approval(approval_status: str) -> None:
+    if approval_status == "approved":
+        raise ValidationFailed("Add the version as draft; a second standards manager approves it (authors cannot approve their own standard)")
+
+
+@router.post("/standards/{standard_pk}/versions/{version_id}/approve")
+async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
+    s = await db.get(Standard, standard_pk)
+    v = await db.get(StandardVersion, version_id)
+    if s is None or v is None or v.standard_pk != s.id:
+        raise NotFoundError("Standard version not found")
+    if v.approval_status != "draft":
+        raise ConflictError(f"Version {v.version} is {v.approval_status}, not draft")
+    if v.created_by == p.email:
+        raise ForbiddenError("A second standards manager must approve this version; authors cannot approve their own")
+    v.approval_status, v.modified_by = "approved", p.email
+    v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
+    await db.flush()
+    await db.refresh(s, attribute_names=["versions"])
+    cur = current_standard_version(s.versions)
+    if cur:
+        s.version, s.effective_date, s.approval_status = cur.version, cur.effective_date, "approved"
+    await audit(db, p.email, "standard.version_approved", "standard", s.id, {"version": v.version, "author": v.created_by})
+    await db.commit()
+    await db.refresh(s)
+    return S.standard(s)
 
 
 async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt):

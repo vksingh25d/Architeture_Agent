@@ -9,7 +9,7 @@ from app.api.deps import PageParams, page_params, paginate
 from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
-from app.models.entities import Approval, Evaluation, EvidenceReference, Finding, Recommendation, Waiver
+from app.models.entities import Approval, Architecture, Evaluation, EvidenceReference, Finding, Recommendation, Waiver
 from app.schemas.api import ApprovalDecision, FindingReview, WaiverCreate, WaiverDecision
 from app.services import evaluation_service as svc
 from app.services.audit import audit, notify
@@ -93,8 +93,11 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
     ev = await svc.get_or_404(db, evaluation_id)
     if ev.status != "completed":
         raise ConflictError("Only completed evaluations can be decided")
-    if p.email.startswith("agent:") or p.email == ev.created_by:
-        raise ForbiddenError("The submitter or an agent cannot approve its own evaluation")
+    arch = await db.get(Architecture, ev.architecture_id)
+    if p.email.startswith("agent:") or p.email in (ev.created_by, arch.created_by if arch else None):
+        raise ForbiddenError(
+            "Segregation of duties: the architecture's submitter, the user who started the evaluation, or an agent cannot record its ARB decision"
+        )
     latest = (
         (
             await db.execute(

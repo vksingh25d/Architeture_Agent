@@ -11,6 +11,7 @@ from app.core.database import get_db
 from app.core.errors import ConflictError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.document_processing.extractor import detect_format
+from app.document_processing.parsers import DiagramRejected, validate_upload
 from app.integrations.malware import get_scanner
 from app.integrations.storage import get_storage, sha256
 from app.models.base import utcnow
@@ -118,6 +119,8 @@ async def upload_document(
 ):
     settings = get_settings()
     arch = await _get(db, architecture_id)
+    if any(ord(c) < 32 or ord(c) == 127 for c in file.filename or "") or re.search(r"%(0[0-9a-f]|1[0-9a-f]|7f)", file.filename or "", re.I):
+        raise ValidationFailed("File names must not contain control characters")
     name = (file.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1][:200]
     ext = "." + name.rsplit(".", 1)[-1].lower() if "." in name else ""
     if ext not in settings.allowed_upload_extensions:
@@ -132,6 +135,10 @@ async def upload_document(
         raise ValidationFailed("File content does not match its extension")
     if fmt == "drawio" and b"<mxfile" not in data[:8192] and b"<mxGraphModel" not in data[:8192]:
         raise ValidationFailed("This XML file is not a draw.io diagram (no <mxfile> or <mxGraphModel> root)")
+    try:
+        validate_upload(fmt, data)
+    except DiagramRejected as e:
+        raise ValidationFailed(str(e)) from None
     if not re.fullmatch(r"\d{1,3}\.\d{1,3}", version):
         raise ValidationFailed("Document version must look like 1.0")
     digest = sha256(data)
@@ -162,7 +169,7 @@ async def upload_document(
     await audit(
         db,
         p.email,
-        "document.uploaded",
+        "document.rejected" if scan_status == "infected" else "document.uploaded",
         "document",
         doc.id,
         {"architecture_id": arch.id, "file_name": name, "size": len(data), "sha256": digest, "scan": scan_status, "scan_message": scan_message},

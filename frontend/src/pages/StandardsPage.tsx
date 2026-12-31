@@ -19,6 +19,17 @@ export default function StandardsPage() {
   const [selected, setSelected] = useState<string | undefined>();
   const [upload, setUpload] = useState<{ id: string; label: string } | null>(null);
   const [creating, setCreating] = useState(false);
+  const qc = useQueryClient();
+  const [approveError, setApproveError] = useState<unknown>(null);
+  async function approve(standardPk: string, versionId: string) {
+    try {
+      await api.post(`/standards/${standardPk}/versions/${versionId}/approve`);
+      setApproveError(null);
+      await qc.invalidateQueries();
+    } catch (e) {
+      setApproveError(e);
+    }
+  }
   const { data, isLoading, error } = useStandards(domain || undefined);
   const { data: detail } = useStandard(selected);
   const can = useAuth((s) => s.can);
@@ -55,9 +66,12 @@ export default function StandardsPage() {
             <Typography variant="h5">{detail.standard_id} · {detail.name}</Typography>
             <Stack direction="row" spacing={1} sx={{ my: 1 }}><SeverityChip severity={detail.severity} /><Chip size="small" label={detail.classification} /><Chip size="small" label={`Owner: ${detail.owner ?? '–'}`} /></Stack>
             <Typography variant="subtitle2" sx={{ mt: 2 }}>Versions</Typography>
+            <ErrorAlert error={approveError} />
+            <Typography variant="caption" color="text.secondary">New versions start as draft; a second standards manager approves them.</Typography>
             {detail.versions.map((v) => (
               <Stack key={v.id} direction="row" spacing={1} alignItems="center" sx={{ my: 0.5 }}>
                 <Chip size="small" color={VERSION_COLOR[v.state ?? v.approval_status] ?? 'default'} label={`v${v.version} · ${v.state ?? v.approval_status}`} />
+                {v.approval_status === 'draft' && can('standard:manage') && <Button size="small" onClick={() => approve(detail.id, v.id)}>Approve</Button>}
                 <Typography variant="body2">effective {v.effective_date} · {v.chunk_count} indexed chunks{v.source_file_name ? ` · ${v.source_file_name}` : ''}</Typography>
               </Stack>
             ))}
@@ -78,7 +92,7 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
   const [file, setFile] = useState<File | null>(null);
   const [version, setVersion] = useState('');
   const [effective, setEffective] = useState(new Date().toISOString().slice(0, 10));
-  const [status, setStatus] = useState('approved');
+  const [status, setStatus] = useState('draft');
   const [error, setError] = useState<unknown>(null);
   const qc = useQueryClient();
   async function submit() {
@@ -108,7 +122,7 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
           <TextField label="Version (e.g. 2.1)" value={version} onChange={(e) => setVersion(e.target.value)} />
           <TextField type="date" label="Effective date" value={effective} onChange={(e) => setEffective(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} />
           <TextField select label="Approval status" value={status} onChange={(e) => setStatus(e.target.value)}>
-            {['draft', 'approved', 'retired'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+            {['draft', 'retired'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
           </TextField>
         </Stack>
       </DialogContent>
@@ -156,7 +170,7 @@ function CreateStandardDialog({ onClose }: { onClose: () => void }) {
           <Stack direction="row" spacing={2}>
             <TextField label="Version" value={form.version} onChange={set('version')} />
             <TextField type="date" label="Effective date" value={form.effective_date} onChange={set('effective_date')} slotProps={{ inputLabel: { shrink: true } }} />
-            {select('approval_status', 'Approval status', ['draft', 'approved', 'retired'])}
+            {select('approval_status', 'Approval status', ['draft', 'retired'])}
             <TextField fullWidth label="Owner" value={form.owner} onChange={set('owner')} />
           </Stack>
           <TextField label="Standard text" multiline minRows={6} helperText="At least 20 characters; indexed for RAG retrieval once approved and effective" value={form.content} onChange={set('content')} />

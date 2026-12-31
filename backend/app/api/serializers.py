@@ -61,7 +61,7 @@ def architecture(a: Architecture) -> dict:
         "created_by": a.created_by,
         "created_date": _dt(a.created_date),
         "modified_date": _dt(a.modified_date),
-        "documents": [document(d) for d in a.documents if not d.is_deleted],
+        "documents": [document(d) for d in a.documents if not d.is_deleted and d.malware_scan_status != "infected"],
     }
 
 
@@ -260,9 +260,11 @@ def standard(s: Standard, with_content: bool = False) -> dict:
         "is_demo": s.is_demo,
         "versions": [
             {
+                "id": v.id,
                 "version": v.version,
                 "effective_date": v.effective_date.isoformat(),
                 "approval_status": v.approval_status,
+                "created_by": v.created_by,
                 "chunk_count": v.chunk_count,
                 "source_file_name": v.source_file_name,
                 "state": "current"
