@@ -80,3 +80,34 @@ def test_pdf_boxes_and_lines_become_flows():
     raw = parse_pdf(buf.getvalue())
     assert sorted(s.label for s in raw.shapes) == ["Azure SQL Database", "Orders API"]
     assert len(raw.edges) == 1 and raw.edges[0].label == "TLS 1.2"
+
+
+def test_svg_arrow_labels_on_a_background_are_not_zones():
+    from app.document_processing.parsers import parse_svg
+
+    svg = b"""<svg xmlns="http://www.w3.org/2000/svg" width="600" height="200"><rect x="0" y="0" width="600" height="200" fill="#fff"/>
+<rect x="20" y="50" width="120" height="50" rx="10"/><text x="30" y="80">Web App</text>
+<rect x="300" y="50" width="120" height="50" rx="10"/><text x="310" y="80">Orders API</text>
+<line x1="140" y1="75" x2="300" y2="75"/><text x="200" y="70">HTTPS</text></svg>"""
+    d = parse_svg(svg)
+    assert not [s for s in d.shapes if s.is_container]
+    assert [e.label for e in d.edges] == ["HTTPS"]
+
+
+def test_rounded_box_pdf_gives_connections():
+    import io
+
+    from reportlab.pdfgen import canvas
+
+    from app.document_processing.parsers import parse_pdf
+
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(600, 200))
+    for x, name in ((20, "Web App"), (300, "Orders API")):
+        c.roundRect(x, 100, 120, 50, 10)
+        c.drawString(x + 10, 120, name)
+    c.line(140, 125, 300, 125)
+    c.drawString(200, 130, "HTTPS")
+    c.save()
+    d = parse_pdf(buf.getvalue())
+    assert d.method == "pdf_vector" and [e.label for e in d.edges] == ["HTTPS"]

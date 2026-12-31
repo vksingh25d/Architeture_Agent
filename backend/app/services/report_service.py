@@ -42,9 +42,15 @@ def _text(item) -> str:
 
 
 def _ref_cell(ref: str) -> str:
-    """EVAL-2026-0003-NFR-R02 breaks after the evaluation part instead of mid-string."""
+    """EVAL-20261231-8DCE8D-NFR-R02 shows as NFR-R02: the report header already names the evaluation, and the full ID never fits the column."""
     parts = ref.split("-")
-    return escape(ref) if len(parts) < 4 else escape("-".join(parts[:-2])) + "-<br/>" + escape("-".join(parts[-2:]))
+    return escape(ref) if len(parts) < 4 else escape("-".join(parts[-2:]))
+
+
+def _component_names(keys: list | None, report: dict) -> str:
+    """COMP-008 reads as the component's name, with the ID kept for traceability."""
+    comps = {c.get("id"): c.get("name") for c in ((report.get("canonical_model") or {}).get("components") or []) if isinstance(c, dict)}
+    return ", ".join(f"{comps[k]} ({k})" if comps.get(k) else str(k) for k in keys or [])
 
 
 def _pdf_evidence(f: dict) -> str:
@@ -54,7 +60,8 @@ def _pdf_evidence(f: dict) -> str:
     own = [e for e in items if isinstance(e, dict) and f.get("standard_id") and str(e.get("reference") or "").startswith(f["standard_id"])]
     repeats = {(f.get("description") or "").strip(), (f.get("title") or "").strip()}
     out: list[str] = []
-    for e in own or items:
+    found = [e for e in items if e not in own]
+    for e in [*found, *own]:
         t = _text(e).strip()
         if t and t not in repeats and t not in out:
             out.append(t if len(t) <= 180 else t[:177] + "…")
@@ -264,7 +271,7 @@ def to_xlsx(report: dict) -> bytes:
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
                 _text(f.get("evidence")),
-                _text(f.get("diagram_reference")) or ", ".join(f.get("component_keys") or []),
+                _text(f.get("diagram_reference")) or _component_names(f.get("component_keys"), report),
                 f["assigned_owner"],
                 f["remediation_status"],
             ]
