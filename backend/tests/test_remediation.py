@@ -240,3 +240,16 @@ def test_active_content_variants_rejected():
     ):
         assert _active_content(bad), bad
     assert not _active_content(b"<h1>Standard</h1><p>Use TLS 1.2; data: classified.</p><a href='https://x'>link</a>")
+
+
+def test_dashed_border_becomes_zone_box():
+    from app.document_processing.parsers import _dashed_boxes
+
+    segs = []
+    for x in range(100, 300, 8):
+        segs += [{"x0": x, "x1": x + 4, "top": 50, "bottom": 50}, {"x0": x, "x1": x + 4, "top": 200, "bottom": 200}]
+    for y in range(50, 200, 8):
+        segs += [{"x0": 100, "x1": 100, "top": y, "bottom": y + 4}, {"x0": 300, "x1": 300, "top": y, "bottom": y + 4}]
+    assert _dashed_boxes(segs) == [[100, 50, 200, 150]]
+    elbow = [s for s in segs if (s["top"] == s["bottom"] == 50) or s["x0"] == 300]
+    assert _dashed_boxes(elbow) == []

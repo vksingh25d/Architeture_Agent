@@ -331,6 +331,34 @@ def _closed_path(curve: dict) -> bool:
     return (ends_meet or bool(curve.get("fill"))) and w > 4 and h > 4
 
 
+def _dashed_boxes(segs: list[dict]) -> list[list[float]]:
+    """A dashed VNet or zone border prints as many short dashes; dashes that chain into an outline with four sides make one box."""
+    dashes = [s for s in segs if max(s["x1"] - s["x0"], s["bottom"] - s["top"]) < 20 and min(s["x1"] - s["x0"], s["bottom"] - s["top"]) < 2]
+    parent = list(range(len(dashes)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(dashes):
+        for j in range(i):
+            b = dashes[j]
+            if a["x0"] - 12 <= b["x1"] and b["x0"] - 12 <= a["x1"] and a["top"] - 12 <= b["bottom"] and b["top"] - 12 <= a["bottom"]:
+                parent[find(i)] = find(j)
+    groups: dict[int, list[dict]] = {}
+    for i, d in enumerate(dashes):
+        groups.setdefault(find(i), []).append(d)
+    out = []
+    for g in groups.values():
+        x0, top, x1, bottom = min(d["x0"] for d in g), min(d["top"] for d in g), max(d["x1"] for d in g), max(d["bottom"] for d in g)
+        sides = [sum(abs(d[k] - v) < 3 for d in g) for k, v in (("x0", x0), ("x1", x1), ("top", top), ("bottom", bottom))]
+        if len(g) >= 8 and x1 - x0 > 40 and bottom - top > 40 and min(sides) >= 2:
+            out.append([x0, top, x1 - x0, bottom - top])
+    return out
+
+
 def _pdf_vectors(data: bytes, diagram: RawDiagram) -> None:
     """Reads boxes, their labels and the lines between them from a vector PDF, replacing the plain text lines of that page."""
     import pdfplumber
@@ -348,6 +376,7 @@ def _pdf_vectors(data: bytes, diagram: RawDiagram) -> None:
                 for r, b in zip(outlines, boxes, strict=True)
                 if b[2] * b[3] < 0.8 * page.width * page.height and (r.get("stroke") or sum(_contains(b, o) for o in boxes) < 2)
             ]
+            boxes += _dashed_boxes([*page.lines, *(c for c in page.curves if not _closed_path(c))])
             if not boxes:
                 continue
             holds = [any(j != i and _contains(b, o) for j, o in enumerate(boxes)) for i, b in enumerate(boxes)]

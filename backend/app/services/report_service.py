@@ -178,7 +178,7 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 {% for s in r.scores %}<tr><td>{{ s.domain }}</td><td>{{ (s.weight*100)|round(0) }}%</td><td>{{ s.score }}</td><td>{{ s.status }}</td><td>{{ s.explanation }}</td></tr>{% endfor %}</table>
 <h2>Compliance gaps</h2><table><tr><th>ID</th><th>Severity</th><th>Domain</th><th>Title</th><th>Status</th><th>Recommendation</th><th>Evidence</th></tr>
 {% for f in r.gaps %}<tr><td>{{ f.finding_ref }}</td><td class="{{ f.severity }}">{{ f.severity }}</td><td>{{ f.domain }}</td><td>{{ f.title }}<br><small>{{ f.description }}</small></td>
-<td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence|map(attribute='reference')|join(', ') }}</small></td></tr>{% endfor %}</table>
+<td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence_display }}</small></td></tr>{% endfor %}</table>
 <h2>Traceability manifest</h2>{% set m = r.traceability_manifest %}{% if m %}
 <p>Evaluated on {{ m.evaluated_on }} · Template: {% if m.template %}{{ m.template.name }} ({{ m.template.code }}) v{{ m.template.version }}, effective {{ m.template.effective_from }}{% else %}{{ m.template_status }}{% endif %}</p>
 <table><tr><th>Standard</th><th>Name</th><th>Domain</th><th>Version applied</th><th>Effective</th><th>Status</th></tr>
@@ -193,12 +193,19 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 <h3>Finding reviews</h3><table><tr><th>Finding</th><th>Decision</th><th>Severity</th><th>Status</th><th>Remediation</th><th>Owner</th><th>Comment</th></tr>
 {% for f in r.reviewed_findings %}<tr><td>{{ f.finding_ref }} {{ f.title }}</td><td>{{ f.review_decision }}</td><td>{{ f.severity }}</td><td>{{ f.evaluation_status }}</td><td>{{ f.remediation_status }}</td><td>{{ f.assigned_owner or '' }}</td><td>{{ f.architect_comment or '' }}</td></tr>{% else %}<tr><td colspan="7">No findings reviewed yet.</td></tr>{% endfor %}</table>
 <h2>Evidence</h2><table><tr><th>Finding</th><th>Evidence</th></tr>
-{% for f in r.findings %}{% for e in f.evidence %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
+{% for f in r.findings %}{% for e in f.evidence_items %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
 {% if r.conflicts %}<h2>Agent conflicts</h2><ul>{% for c in r.conflicts %}<li>{{ c.standard_id }}: {{ c.agents|join(' vs ') }} ({{ c.statuses|join(' / ') }}) – {{ c.resolution }}</li>{% endfor %}</ul>{% endif %}
 </body></html>""")
 
 
 def to_html(report: dict) -> str:
+    for f in report.get("findings") or []:
+        f["evidence_display"] = _pdf_evidence(f, report)
+        f["evidence_items"] = [
+            {**e, "reference": _component_names([e["reference"]], report)} if str(e.get("reference") or "").startswith("COMP-") else e
+            for e in f.get("evidence") or []
+            if isinstance(e, dict) and not _cites_other_standard(e, f.get("standard_id"))
+        ]
     return HTML.render(r=report)
 
 
@@ -282,7 +289,7 @@ def to_xlsx(report: dict) -> bytes:
                 f["is_mandatory"],
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
-                _text(f.get("evidence")),
+                _pdf_evidence(f, report),
                 _text(f.get("diagram_reference")) or _component_names(f.get("component_keys"), report),
                 f["assigned_owner"],
                 f["remediation_status"],

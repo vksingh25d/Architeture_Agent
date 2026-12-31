@@ -166,6 +166,9 @@ def merge(models: list[CanonicalArchitecture], architecture_id: str) -> Canonica
             norm = comp.name.lower()
             if norm in name_to_key:
                 remap[comp.id] = name_to_key[norm]
+                i = next(i for i, c in enumerate(merged.components) if c.id == name_to_key[norm])
+                if comp.zone and not merged.components[i].zone:
+                    merged.components[i] = merged.components[i].model_copy(update={"zone": comp.zone})
                 continue
             new_key = f"COMP-{len(merged.components) + 1:03d}"
             remap[comp.id] = new_key
