@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.document_processing.extractor import is_connector_label
 from app.document_processing.parsers import edges_from_text_lines
 from app.integrations.document_intelligence import text_to_diagram
+from tests.conftest import login
 
 DRAWIO = b'<mxfile><diagram id="d"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="Orders API" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>'
 
@@ -174,3 +175,17 @@ async def test_bad_input_returns_4xx_with_reference(client):
     assert r.status_code == 422 and r.json()["error"]["correlation_id"]
     assert (await client.get("/api/v1/evaluations/does-not-exist/findings", headers=ea)).status_code == 404
     assert (await client.get("/api/v1/knowledge/search", params={"q": "tls", "top_k": -3}, headers=ea)).status_code == 422
+
+
+async def test_html_standard_with_script_is_rejected(client):
+    h = await login(client, "admin@demo.local")
+    listing = (await client.get("/api/v1/standards", headers=h)).json()
+    std = (listing["items"] if isinstance(listing, dict) else listing)[0]
+    html = b"<html><body><h1>Encryption</h1><p>All data must be encrypted at rest with AES-256.</p><script>alert(1)</script></body></html>"
+    r = await client.post(
+        f"/api/v1/standards/{std['id']}/documents",
+        data={"version": "9.1", "effective_date": "2026-01-01"},
+        files={"file": ("std.html", html, "text/html")},
+        headers=h,
+    )
+    assert r.status_code in (400, 422) and "scripts" in r.text

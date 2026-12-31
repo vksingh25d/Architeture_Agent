@@ -1,5 +1,6 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
+import re
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
@@ -78,6 +79,9 @@ async def add_template_version(
     await db.commit()
     await db.refresh(t, attribute_names=["versions"])
     return S.template(t)
+
+
+_ACTIVE_HTML = re.compile(rb"<\s*(script|iframe|object|embed)\b|<[^>]*\son[a-z]+\s*=|javascript\s*:", re.IGNORECASE)
 
 
 @router.get("/standards")
@@ -161,6 +165,8 @@ async def upload_standard_document(
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext not in SUPPORTED_FORMATS:
         raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
+    if ext in ("html", "htm") and _ACTIVE_HTML.search(data):
+        raise ValidationFailed("HTML standards cannot contain scripts, embedded objects, event handlers or javascript: links; remove them and upload again")
     scan_status, scan_message = await get_scanner().scan(data, fname)
     if scan_status == "infected":
         await audit(db, p.email, "standard.document_rejected", "standard", s.id, {"file_name": fname, "scan_message": scan_message})

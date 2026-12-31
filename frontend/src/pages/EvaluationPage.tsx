@@ -380,8 +380,9 @@ function Decision({ ev }: { ev: Evaluation }) {
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof decisionSchema>>({ resolver: zodResolver(decisionSchema), defaultValues: { decision: 'approved_with_conditions', comments: '', conditions: '' } });
   if (!can('approval:decide')) return <Alert severity="info">Only ARB reviewers can record a decision. Sign in as the ARB reviewer demo user.</Alert>;
   if (user?.email && [ev.created_by, ev.architecture_created_by].includes(user.email)) return <Alert severity="warning">You submitted this architecture or started this evaluation, so you cannot record its ARB decision (segregation of duties).</Alert>;
+  if (done && !['deferred', 'escalated'].includes(done)) return <Alert severity="success">Decision recorded: {humanize(done)}. This evaluation is now final; re-evaluate the architecture to reconsider it.</Alert>;
   const final = ev.approvals?.find((a) => !['deferred', 'escalated'].includes(a.decision));
-  if (final && !done) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
+  if (final) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
   if (ev.superseded_by) return <Alert severity="info">A newer evaluation exists. Record the ARB decision on the latest run.</Alert>;
   async function send(v: z.infer<typeof decisionSchema>) {
     try {
