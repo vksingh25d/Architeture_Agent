@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -288,7 +288,7 @@ async def _add_version(db, s: Standard, version, content, effective_date, approv
 
 
 @router.get("/knowledge/search")
-async def knowledge_search(q: str, domain: str | None = None, top_k: int = 5, _: Principal = Depends(require("architecture:read"))):
+async def knowledge_search(q: str, domain: str | None = None, top_k: int = Query(5, ge=1, le=20), _: Principal = Depends(require("architecture:read"))):
     hits = get_index().search(q, domains=[domain] if domain else None, top_k=min(top_k, 20))
     return {
         "query": q,

@@ -165,3 +165,12 @@ async def test_document_version_and_reference_lookup(client):
     if evs:
         r = await client.get(f"/api/v1/evaluations/{evs[0]['reference']}", headers=ea)
         assert r.status_code == 200 and r.json()["id"] == evs[0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_bad_input_returns_4xx_with_reference(client):
+    ea = await _headers(client)
+    r = await client.post("/api/v1/auth/demo-login", json={"email": ["a"]})
+    assert r.status_code == 422 and r.json()["error"]["correlation_id"]
+    assert (await client.get("/api/v1/evaluations/does-not-exist/findings", headers=ea)).status_code == 404
+    assert (await client.get("/api/v1/knowledge/search", params={"q": "tls", "top_k": -3}, headers=ea)).status_code == 422

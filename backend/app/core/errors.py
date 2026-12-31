@@ -50,7 +50,7 @@ async def _audit_denied(request: Request, exc: AppError) -> None:
             await audit(
                 db,
                 getattr(request.state, "actor", None) or "anonymous",
-                "auth.failed" if exc.status_code == 401 else "access.denied",
+                "auth.failed" if exc.status_code == 401 else "access.denied" if exc.status_code == 403 else "document.rejected",
                 "request",
                 None,
                 {"method": request.method, "path": request.url.path, "reason": exc.message},
@@ -64,7 +64,8 @@ async def _audit_denied(request: Request, exc: AppError) -> None:
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def app_error_handler(request: Request, exc: AppError):
-        if exc.status_code in (401, 403):
+        upload = request.method == "POST" and request.url.path.endswith("/documents") and "document_id" not in exc.details
+        if exc.status_code in (401, 403) or upload:
             await _audit_denied(request, exc)
         return JSONResponse(status_code=exc.status_code, content=_body(exc.code, exc.message, exc.details))
 

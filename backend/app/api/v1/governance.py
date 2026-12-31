@@ -29,7 +29,8 @@ async def list_findings(
     db: AsyncSession = Depends(get_db),
     _: Principal = Depends(require("architecture:read")),
 ):
-    stmt = select(Finding).where(Finding.evaluation_id == evaluation_id)
+    ev = await svc.get_or_404(db, evaluation_id)
+    stmt = select(Finding).where(Finding.evaluation_id == ev.id)
     for col, val in ((Finding.severity, severity), (Finding.domain, domain), (Finding.evaluation_status, status), (Finding.evaluation_method, method)):
         if val:
             stmt = stmt.where(col == val)
@@ -105,6 +106,17 @@ async def review_finding(finding_id: str, body: FindingReview, db: AsyncSession 
     if body.decision == "modified" and not changes:
         raise ValidationFailed("A 'modified' review must change the severity, status, owner or remediation")
     blocker = f.is_mandatory and f.severity == "critical" and f.evaluation_status == "non_compliant"
+    lowers = changes.get("remediation_status") in ("resolved", "waived", "n/a") or "severity" in changes or "evaluation_status" in changes
+    if blocker and lowers:
+        ev = await db.get(Evaluation, f.evaluation_id)
+        arch = await db.get(Architecture, ev.architecture_id) if ev else None
+        if p.email in (ev.created_by if ev else None, arch.created_by if arch else None):
+            raise ForbiddenError(
+                "Segregation of duties: the architecture's submitter cannot resolve or downgrade its mandatory critical findings; "
+                "request a waiver or ask an independent reviewer"
+            )
+        if len((body.comment or "").strip()) < 20:
+            raise ValidationFailed("Resolving or downgrading a mandatory critical finding needs evidence in the comment (at least 20 characters)")
     if blocker and changes.get("remediation_status") in ("resolved", "waived", "n/a") and body.decision != "modified":
         raise ValidationFailed("Resolve a mandatory critical violation through a 'modified' review with evidence, or request a waiver")
     f.review_decision, f.architect_comment, f.modified_by = body.decision, body.comment, p.email

@@ -127,7 +127,7 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 {% if r.demo_data %}<div class="demo">DEMO DATA – generated from fictional sample architectures with mock Azure adapters.</div>{% endif %}
 <h1>Architecture Evaluation Report</h1><p><b>{{ r.architecture.name }}</b> ({{ r.architecture.reference }}) · {{ r.architecture.type }} · {{ r.architecture.environment }}</p>
 <p>Overall score <span class="badge">{{ r.evaluation.overall_score }}</span> · Outcome <span class="badge">{{ r.evaluation.scoring_explanation.outcome_label if r.evaluation.scoring_explanation else '' }}</span>
-{% if r.evaluation.auto_approval_blocked %}<span class="badge critical">Automatic approval blocked</span>{% endif %}</p>
+{% if r.open_blocking_findings %}<span class="badge critical">Approval blocked</span>{% endif %}</p>
 <h2>Executive summary</h2><p>{{ r.executive_summary }}</p>
 <h2>Domain scores</h2><table><tr><th>Domain</th><th>Weight</th><th>Score</th><th>Status</th><th>Explanation</th></tr>
 {% for s in r.scores %}<tr><td>{{ s.domain }}</td><td>{{ (s.weight*100)|round(0) }}%</td><td>{{ s.score }}</td><td>{{ s.status }}</td><td>{{ s.explanation }}</td></tr>{% endfor %}</table>
@@ -178,7 +178,7 @@ def to_xlsx(report: dict) -> bytes:
         ("Business owner", report["architecture"]["business_owner"]),
         ("Solution architect", report["architecture"]["solution_architect"]),
         ("Outcome", _outcome(report["evaluation"])),
-        ("Auto-approval blocked", report["evaluation"]["auto_approval_blocked"]),
+        ("Open blocking findings", ", ".join(report.get("open_blocking_findings") or []) or "None"),
         ("Demo data", report["demo_data"]),
         ("Summary", report["executive_summary"]),
     ]

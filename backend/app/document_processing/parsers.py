@@ -1,5 +1,6 @@
 """Format-specific extractors. Each returns a RawDiagram: shapes, edges, groups and free text with source references."""
 
+import html
 import io
 import re
 import zipfile
@@ -47,8 +48,8 @@ def _strip_ns(tag: str) -> str:
 
 
 MAX_INFLATED_BYTES = 20 * 1024 * 1024
-_ACTIVE_XML = re.compile(rb"<\s*(script|iframe|embed|object)\b|\son[a-z]+\s*=\s*[\"']|javascript:", re.I)
-_ACTIVE_BINARY = re.compile(rb"<\?php|<\s*script\b", re.I)
+_ACTIVE_XML = re.compile(rb"<\s*(script|iframe|embed|object)\b|\son[a-z]+\s*=\s*[\"']|javascript:|(?:href|src)\s*=\s*[\"']\s*data:", re.I)
+_ACTIVE_BINARY = re.compile(rb"<\?php|<\?[\x20-\x7e]{1,200}?\?>|<\s*script\b", re.I)
 
 
 class DiagramRejected(ValueError):
@@ -68,7 +69,9 @@ def _inflate(data: bytes) -> bytes:
 
 def validate_upload(fmt: str, data: bytes) -> None:
     """Deep content check at upload time (beyond magic bytes); raises DiagramRejected."""
-    if (fmt in ("svg", "drawio") and _ACTIVE_XML.search(data)) or (fmt == "image" and _ACTIVE_BINARY.search(data)):
+    if (fmt in ("svg", "drawio") and (_ACTIVE_XML.search(data) or _ACTIVE_XML.search(html.unescape(data.decode("utf-8", "ignore")).encode()))) or (
+        fmt == "image" and _ACTIVE_BINARY.search(data)
+    ):
         raise DiagramRejected("The file contains active content (scripts, event handlers or embedded code) and was rejected")
     try:
         if fmt == "svg":

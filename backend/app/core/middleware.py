@@ -18,6 +18,10 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         start = time.perf_counter()
         try:
             response = await call_next(request)
+        except Exception:
+            logger.exception("Unhandled error")
+            body = {"error": {"code": "internal_error", "message": "An unexpected error occurred", "details": {}, "correlation_id": cid}}
+            response = JSONResponse(status_code=500, content=body)
         finally:
             correlation_id_var.reset(token)
         response.headers["x-correlation-id"] = cid

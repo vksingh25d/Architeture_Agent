@@ -60,7 +60,10 @@ async def set_user_roles(email: str, body: dict, db: AsyncSession = Depends(get_
 async def demo_login(body: dict, request: Request, db: AsyncSession = Depends(get_db)):
     if get_settings().auth_mode != "demo":
         raise AppError("Demo login is disabled; sign in with Microsoft Entra ID")
-    user = (await db.execute(select(User).where(User.email == body.get("email"), User.is_demo.is_(True)))).scalar_one_or_none()
+    email = body.get("email")
+    if not isinstance(email, str):
+        raise ValidationFailed("email must be a string")
+    user = (await db.execute(select(User).where(User.email == email, User.is_demo.is_(True)))).scalar_one_or_none()
     ip = request.client.host if request.client else None
     if user is None:
         await audit(db, str(body.get("email") or "anonymous")[:200], "auth.failed", "user", None, {"reason": "Unknown demo user"}, ip=ip)

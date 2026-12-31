@@ -99,6 +99,7 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
         "open_blocking_findings": [f.finding_ref for f in blockers],
         "superseded_by": latest.reference if superseded else None,
         "superseded_by_id": latest.id if superseded else None,
+        "architecture_created_by": ev.architecture.created_by,
     }
 
 
