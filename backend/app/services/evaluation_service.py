@@ -131,6 +131,11 @@ async def process_evaluation(evaluation_id: str) -> None:
         await db.commit()
         try:
             model = await extract_model(db, arch)
+            if not model.components:
+                raise ValueError(
+                    "No architecture components could be extracted from the uploaded documents, so the architecture cannot be scored. "
+                    "Upload a draw.io, Visio, SVG or PDF diagram with labelled shapes (image OCR is a mock in local mode)."
+                )
             ev.canonical_model = model.model_dump(mode="json")
             ev.stage, ev.progress = "extracted", 25
             for c in model.components:

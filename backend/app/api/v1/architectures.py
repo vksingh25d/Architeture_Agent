@@ -1,3 +1,5 @@
+import re
+
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6,7 +8,7 @@ from app.api import serializers as S
 from app.api.deps import PageParams, page_params, paginate
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.errors import NotFoundError, ValidationFailed
+from app.core.errors import ConflictError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.document_processing.extractor import detect_format
 from app.integrations.malware import get_scanner
@@ -128,8 +130,15 @@ async def upload_document(
     fmt = detect_format(name)
     if not any(data.startswith(m) for m in MAGIC.get(fmt, [b""])):
         raise ValidationFailed("File content does not match its extension")
-    scan_status, scan_message = await get_scanner().scan(data, name)
+    if fmt == "drawio" and b"<mxfile" not in data[:8192] and b"<mxGraphModel" not in data[:8192]:
+        raise ValidationFailed("This XML file is not a draw.io diagram (no <mxfile> or <mxGraphModel> root)")
+    if not re.fullmatch(r"\d{1,3}\.\d{1,3}", version):
+        raise ValidationFailed("Document version must look like 1.0")
     digest = sha256(data)
+    dup = next((d for d in arch.documents if not d.is_deleted and d.sha256 == digest and d.malware_scan_status == "clean"), None)
+    if dup is not None:
+        raise ConflictError(f"This file was already uploaded as {dup.file_name} (version {dup.version})", details={"document_id": dup.id})
+    scan_status, scan_message = await get_scanner().scan(data, name)
     uri = (
         await get_storage().put(f"{arch.id}/{digest[:12]}-{name}", data, file.content_type or "application/octet-stream")
         if scan_status != "infected"
