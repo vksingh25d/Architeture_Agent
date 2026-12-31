@@ -271,5 +271,38 @@ def to_pdf(report: dict) -> bytes:
         story.append(g)
     else:
         story.append(Paragraph("No compliance gaps.", styles["Normal"]))
+    m = report.get("traceability_manifest") or {}
+    tpl = m.get("template") or {}
+    story.append(Paragraph("Traceability manifest", styles["Heading2"]))
+    story.append(
+        Paragraph(
+            f"Evaluated on {m.get('evaluated_on', '–')}. Template: "
+            + (f"{tpl.get('name')} ({tpl.get('code')}) v{tpl.get('version')}" if tpl else str(m.get("template_status", "–"))),
+            styles["Normal"],
+        )
+    )
+    if m.get("standards"):
+        story.append(
+            Table(
+                [["Standard", "Version", "Effective", "Status"]]
+                + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", st["status"]] for st in m["standards"]]
+            )
+        )
+    story.append(Paragraph("ARB governance", styles["Heading2"]))
+    blockers = report.get("open_blocking_findings", [])
+    story.append(Paragraph(f"Open mandatory critical findings: {', '.join(blockers) if blockers else 'none'}", styles["Normal"]))
+    for a in report.get("approvals", []):
+        cond = f" Conditions: {'; '.join(a['conditions'])}." if a.get("conditions") else ""
+        story.append(Paragraph(f"Decision: {a['decision']} by {a['decided_by']} ({a.get('created_date')}) – {a.get('comments')}.{cond}", styles["Normal"]))
+    if not report.get("approvals"):
+        story.append(Paragraph("No ARB decision yet.", styles["Normal"]))
+    for w in report.get("waivers", []):
+        story.append(
+            Paragraph(
+                f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
+                f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})",
+                styles["Normal"],
+            )
+        )
     doc.build(story)
     return buf.getvalue()
