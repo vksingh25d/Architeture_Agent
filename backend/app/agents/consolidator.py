@@ -1,6 +1,6 @@
 """Consolidator agent: de-duplicates findings, resolves conflicts, computes scores and writes the executive summary."""
 
-from app.evaluation.scoring import ScoreCard, score
+from app.evaluation.scoring import OUTCOME_NAME, ScoreCard, score
 from app.integrations.llm import get_llm
 from app.schemas.agent import AgentFinding, AgentResult
 
@@ -51,7 +51,9 @@ async def consolidate(results: list[AgentResult], weights: dict[str, float] | No
         (f for r in results for f in r.findings if f.status in ("non_compliant", "partially_compliant")),
         key=lambda f: (SEV_ORDER.index(f.severity), STATUS_ORDER.index(f.status)),
     )
-    points = [f"Overall score {card.overall} ({card.outcome_label})"] + [f"{f.severity.upper()}: {f.title}" for f in gaps[:5]]
+    points = [f"Overall score {card.overall} · {OUTCOME_NAME.get(card.outcome, card.outcome)} ({card.outcome_label})"] + [
+        f"{f.severity.upper()}: {f.title}" for f in gaps[:5]
+    ]
     if card.auto_approval_blocked:
         points.append("Automatic approval blocked by failed mandatory critical controls")
     summary, tin, tout = await get_llm().summarize("Architecture evaluation summary", points)

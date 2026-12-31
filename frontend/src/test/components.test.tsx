@@ -8,7 +8,7 @@ describe('common components', () => {
   it('renders an accessible score gauge', async () => {
     const { container } = renderWithProviders(<ScoreGauge score={82.4} label="Overall" />);
     expect(screen.getByRole('img', { name: 'Overall 82.4' })).toBeInTheDocument();
-    expect(screen.getByText('82')).toBeInTheDocument();
+    expect(screen.getByText('82.4')).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
   });
 
@@ -19,7 +19,7 @@ describe('common components', () => {
 
   it('humanizes status and severity labels', () => {
     renderWithProviders(<><StatusChip status="non_compliant" /><SeverityChip severity="critical" /></>);
-    expect(screen.getByText('Non Compliant')).toBeInTheDocument();
+    expect(screen.getByText('Non-compliant')).toBeInTheDocument();
     expect(screen.getByText('Critical')).toBeInTheDocument();
     expect(humanize('approved_with_conditions')).toBe('Approved With Conditions');
   });

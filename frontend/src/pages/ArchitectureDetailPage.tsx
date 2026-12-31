@@ -48,9 +48,12 @@ export default function ArchitectureDetailPage() {
     <Box>
       <PageHeader title={a.name} subtitle={`${a.reference} · ${humanize(a.architecture_type)} · ${a.domain} · ${a.environment}`}
         actions={can('evaluation:run') && (
-          <Button variant="contained" size="large" startIcon={<PlayArrow />} disabled={!clean.length || starting || a.status === 'evaluating'} onClick={evaluate}>
-            {a.status === 'evaluating' ? 'Evaluating…' : 'Evaluate architecture'}
-          </Button>
+          <Stack spacing={0.5} sx={{ alignItems: 'flex-end' }}>
+            <Button variant="contained" size="large" startIcon={<PlayArrow />} disabled={!clean.length || starting || a.status === 'evaluating'} onClick={evaluate}>
+              {a.status === 'evaluating' ? 'Evaluating…' : 'Evaluate architecture'}
+            </Button>
+            {!clean.length && <Typography variant="caption" color="text.secondary">Upload a clean diagram to enable evaluation.</Typography>}
+          </Stack>
         )} />
       {a.is_demo && <Alert severity="warning" sx={{ mb: 2 }}>DEMO architecture: a fictional sample seeded for local runs.</Alert>}
       <ErrorAlert error={actionError} />
@@ -59,7 +62,7 @@ export default function ArchitectureDetailPage() {
           <Section title="Summary">
             <Stack alignItems="center" sx={{ mb: 2 }}><ScoreGauge score={a.latest_score} label="Latest score" /></Stack>
             <Stack direction="row" spacing={1} justifyContent="center" sx={{ mb: 2 }}><StatusChip status={a.status} />{a.is_demo && <DemoChip />}</Stack>
-            {[['Business owner', a.business_owner], ['Solution architect', a.solution_architect], ['Application', a.application], ['Template', a.template_name], ['Document version', a.document_version]].map(([k, v]) => (
+            {[['Business owner', a.business_owner], ['Solution architect', a.solution_architect], ['Application', a.application], ['Template', a.template_name ?? 'Auto-selected by architecture type'], ['Document version', a.document_version]].map(([k, v]) => (
               <Stack key={k} direction="row" justifyContent="space-between" sx={{ py: 0.5 }}><Typography variant="body2" color="text.secondary">{k}</Typography><Typography variant="body2">{v || '–'}</Typography></Stack>
             ))}
             <Typography variant="body2" sx={{ mt: 2 }}>{a.description}</Typography>

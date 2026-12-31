@@ -36,7 +36,7 @@ export function validateFile(f: File): string | null {
   return null;
 }
 
-export function DocumentUpload({ architectureId, onUploaded }: { architectureId: string; onUploaded?: () => void }) {
+export function DocumentUpload({ architectureId, onUploaded }: { architectureId: string; onUploaded?: (count: number) => void }) {
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<{ ok: boolean; text: string }[]>([]);
   const [drag, setDrag] = useState(false);
@@ -56,9 +56,9 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
         out.push({ ok: false, text: `${f.name}: ${errorMessage(e)}` });
       }
     }
-    setMessages(out);
+    setMessages((m) => [...m, ...out]);
     setBusy(false);
-    onUploaded?.();
+    onUploaded?.(out.filter((m) => m.ok).length);
   }
   return (
     <Box>
@@ -81,6 +81,7 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
 export default function SubmitArchitecturePage() {
   const { data: templates } = useTemplates();
   const [created, setCreated] = useState<string | null>(null);
+  const [uploaded, setUploaded] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const nav = useNavigate();
   const { control, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
@@ -130,8 +131,12 @@ export default function SubmitArchitecturePage() {
       ) : (
         <Card>
           <CardContent>
-            <DocumentUpload architectureId={created} />
-            <Box sx={{ mt: 2, textAlign: 'right' }}><Button variant="contained" size="large" onClick={() => nav(`/architectures/${created}`)}>Continue to evaluation</Button></Box>
+            <DocumentUpload architectureId={created} onUploaded={(n) => setUploaded((u) => u + n)} />
+            <Stack direction="row" spacing={2} sx={{ mt: 2, justifyContent: 'flex-end', alignItems: 'center' }}>
+              {!uploaded && <Typography variant="body2" color="text.secondary">Upload at least one diagram to continue, or skip and add diagrams later.</Typography>}
+              {!uploaded && <Button onClick={() => nav(`/architectures/${created}`)}>Skip for now</Button>}
+              <Button variant="contained" size="large" disabled={!uploaded} onClick={() => nav(`/architectures/${created}`)}>Continue to evaluation</Button>
+            </Stack>
           </CardContent>
         </Card>
       )}

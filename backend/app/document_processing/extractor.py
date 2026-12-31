@@ -51,14 +51,13 @@ async def extract_raw(file_format: str, data: bytes, file_name: str) -> RawDiagr
 
 
 _CONNECTOR_TEXT = re.compile(
-    r"^\s*((https?|tls ?1\.[23]|mtls|grpc|amqps?|sftp|ftp|tcp|jdbc|odbc|smb|tds|oidc|saml|oauth ?2?|kafka|websockets?|wss|rest|soap|mqtt)"
-    r"[\s/,+&-]*)+\s*$|^\s*\w[\w ]{0,30}\s+(to|->|→)\s+\w[\w ]{0,30}\s*$",
+    r"^\s*((https?|tls ?1\.[23]|mtls|grpc|amqps?|sftp|ftp|tcp|jdbc|odbc|smb|tds|oidc|saml|oauth ?2?|kafka|websockets?|wss|rest|soap|mqtt)" r"[\s/,+&-]*)+\s*$",
     re.I,
 )
 
 
 def is_connector_label(label: str) -> bool:
-    """Protocol-only text ("HTTPS", "TDS / OIDC") or connector text ("A to B") labels an arrow, not a component."""
+    """Protocol-only text ("HTTPS", "TDS / OIDC") labels an arrow, not a component."""
     return bool(_CONNECTOR_TEXT.match(label or ""))
 
 
@@ -185,3 +184,15 @@ def merge(models: list[CanonicalArchitecture], architecture_id: str) -> Canonica
     confs = [c.confidence for c in merged.components]
     merged.extraction_confidence = round(sum(confs) / len(confs), 3) if confs else 0.0
     return CanonicalArchitecture.model_validate(merged.model_dump())
+
+
+def flag_missing_connections(model: CanonicalArchitecture) -> None:
+    """A multi-component model with no flows cannot be graph-checked, so ask instead of scoring silently."""
+    if len(model.components) > 1 and not model.connections:
+        model.clarifications.append(
+            Clarification(
+                element_ref=model.components[0].id,
+                question="How do these components connect? No arrows or data flows could be read from the uploaded diagrams.",
+                reason="Connections could not be extracted, so data-flow, dependency and trust-boundary checks have no input",
+            )
+        )

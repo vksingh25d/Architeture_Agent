@@ -1,7 +1,7 @@
 import { Add, Search } from '@mui/icons-material';
 import { Box, Button, Card, InputAdornment, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TableSortLabel, TextField } from '@mui/material';
 import { useDeferredValue, useState } from 'react';
-import { Link as RouterLink, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { useArchitectures } from '../api/hooks';
 import { DemoChip, ErrorAlert, Loading, PageHeader, StatusChip, fmtDate, humanize } from '../components/common';
 import { useAuth } from '../store/auth';
@@ -11,8 +11,9 @@ const STATUSES = ['draft', 'submitted', 'evaluating', 'pending_review', 'approve
 
 export default function ArchitecturesPage() {
   const [page, setPage] = useState(0);
-  const [search, setSearch] = useState('');
-  const [status, setStatus] = useState('');
+  const [params] = useSearchParams();
+  const [search, setSearch] = useState(params.get('search') ?? '');
+  const [status, setStatus] = useState(params.get('status') ?? '');
   const [type, setType] = useState('');
   const [sort, setSort] = useState('-modified_date');
   const q = useDeferredValue(search);

@@ -23,6 +23,7 @@ OUTCOME_LABEL = {
     "significant_gaps": "Changes required",
     "non_compliant": "Not compliant",
 }
+OUTCOME_NAME = {"compliant": "Compliant", "minor_gaps": "Minor gaps", "significant_gaps": "Significant gaps", "non_compliant": "Non-compliant"}
 
 
 @dataclass

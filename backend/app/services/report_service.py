@@ -8,10 +8,69 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import serializers as S
+from app.evaluation.scoring import OUTCOME_NAME
 from app.models.entities import Approval, EvaluationScore, EvidenceReference, Finding, Recommendation, Waiver
 from app.services.evaluation_service import get_or_404
 
 SEV = ["critical", "high", "medium", "low", "informational"]
+
+
+_ACRONYMS = {"nfr": "NFR", "devops": "DevOps", "devsecops": "DevSecOps", "iam": "IAM", "api": "API", "ai": "AI", "dr": "DR", "arb": "ARB", "sql": "SQL"}
+
+
+def _label(value) -> str:
+    if value in (None, ""):
+        return "–"
+    words = str(value).replace("_", " ").split()
+    out = " ".join(_ACRONYMS.get(w.lower(), w) for w in words)
+    return out[:1].upper() + out[1:]
+
+
+def _text(item) -> str:
+    if item in (None, ""):
+        return ""
+    if isinstance(item, dict):
+        if isinstance(item.get("elements"), list):
+            return ", ".join(str(e.get("name") or e.get("component_id")) for e in item["elements"] if isinstance(e, dict))
+        head = item.get("excerpt") or item.get("reference") or item.get("name") or item.get("id") or ""
+        loc = item.get("location")
+        return f"{head} ({_text(loc)})" if loc else str(head)
+    if isinstance(item, list | tuple):
+        return "; ".join(t for t in (_text(i) for i in item) if t)
+    return str(item)
+
+
+def _outcome(ev: dict) -> str:
+    name = OUTCOME_NAME.get(ev.get("outcome"), _label(ev.get("outcome")))
+    rec = (ev.get("scoring_explanation") or {}).get("outcome_label")
+    return f"{name} ({rec})" if rec else name
+
+
+def _meta_table(report: dict):
+    from reportlab.lib import colors
+    from reportlab.platypus import Table, TableStyle
+
+    a, ev = report["architecture"], report["evaluation"]
+    tpl = (report.get("traceability_manifest") or {}).get("template") or {}
+    rows = [
+        ["Reference", a["reference"], "Status", _label(a["status"])],
+        ["Domain", _label(a["domain"]), "Type", _label(a["type"])],
+        ["Environment", _label(a.get("environment")), "Template", f"{tpl.get('name')} v{tpl.get('version')}"[:40] if tpl else "–"],
+        ["Business owner", str(a.get("business_owner") or "–")[:40], "Solution architect", str(a.get("solution_architect") or "–")[:40]],
+        ["Evaluation", ev.get("reference") or "–", "Completed", str(ev.get("completed_at") or ev.get("created_date") or "–")[:16]],
+    ]
+    t = Table(rows, colWidths=[85, 170, 90, 170])
+    t.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+            ]
+        )
+    )
+    return t
 
 
 async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
@@ -113,7 +172,12 @@ def to_xlsx(report: dict) -> bytes:
         ("Architecture", report["architecture"]["name"]),
         ("Reference", report["architecture"]["reference"]),
         ("Overall score", report["evaluation"]["overall_score"]),
-        ("Outcome", report["evaluation"]["outcome"]),
+        ("Domain", _label(report["architecture"]["domain"])),
+        ("Type", _label(report["architecture"]["type"])),
+        ("Environment", _label(report["architecture"]["environment"])),
+        ("Business owner", report["architecture"]["business_owner"]),
+        ("Solution architect", report["architecture"]["solution_architect"]),
+        ("Outcome", _outcome(report["evaluation"])),
         ("Auto-approval blocked", report["evaluation"]["auto_approval_blocked"]),
         ("Demo data", report["demo_data"]),
         ("Summary", report["executive_summary"]),
@@ -123,7 +187,18 @@ def to_xlsx(report: dict) -> bytes:
     ws2 = wb.create_sheet("Scores")
     ws2.append(["Domain", "Weight", "Score", "Weighted", "Status", "Controls", "Passed", "Explanation"])
     for s in report["scores"]:
-        ws2.append([s["domain"], s["weight"], s["score"], s["weighted_score"], s["status"], s["controls_evaluated"], s["controls_passed"], s["explanation"]])
+        ws2.append(
+            [
+                _label(s["domain"]),
+                s["weight"],
+                s["score"],
+                s["weighted_score"],
+                _label(s["status"]),
+                s["controls_evaluated"],
+                s["controls_passed"],
+                s["explanation"],
+            ]
+        )
     ws3 = wb.create_sheet("Findings")
     ws3.append(
         [
@@ -133,12 +208,15 @@ def to_xlsx(report: dict) -> bytes:
             "Agent",
             "Domain",
             "Title",
+            "Description",
             "Severity",
             "Status",
             "Method",
             "Mandatory",
             "Confidence",
             "Recommendation",
+            "Evidence",
+            "Diagram reference",
             "Owner",
             "Remediation",
         ]
@@ -152,12 +230,15 @@ def to_xlsx(report: dict) -> bytes:
                 f["agent_name"],
                 f["domain"],
                 f["title"],
-                f["severity"],
-                f["evaluation_status"],
+                f.get("description") or "",
+                _label(f["severity"]),
+                _label(f["evaluation_status"]),
                 f["evaluation_method"],
                 f["is_mandatory"],
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
+                _text(f.get("evidence")),
+                _text(f.get("diagram_reference")) or ", ".join(f.get("component_keys") or []),
                 f["assigned_owner"],
                 f["remediation_status"],
             ]
@@ -216,6 +297,8 @@ def to_xlsx(report: dict) -> bytes:
 
 
 def to_pdf(report: dict) -> bytes:
+    from xml.sax.saxutils import escape
+
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet
@@ -230,13 +313,17 @@ def to_pdf(report: dict) -> bytes:
     story += [
         Paragraph("Architecture Evaluation Report", styles["Title"]),
         Paragraph(f"<b>{report['architecture']['name']}</b> ({report['architecture']['reference']})", styles["Normal"]),
-        Paragraph(f"Overall score: <b>{report['evaluation']['overall_score']}</b> – {report['evaluation']['outcome']}", styles["Normal"]),
+        _meta_table(report),
+        Spacer(1, 6),
+        Paragraph(f"Overall score: <b>{report['evaluation']['overall_score']}</b> · {escape(_outcome(report['evaluation']))}", styles["Normal"]),
         Spacer(1, 8),
         Paragraph("Executive summary", styles["Heading2"]),
         Paragraph(report["executive_summary"] or "-", styles["Normal"]),
         Paragraph("Domain scores", styles["Heading2"]),
     ]
-    t = Table([["Domain", "Weight", "Score", "Status"]] + [[s["domain"], f"{s['weight']:.0%}", s["score"], s["status"]] for s in report["scores"]])
+    t = Table(
+        [["Domain", "Weight", "Score", "Status"]] + [[_label(s["domain"]), f"{s['weight']:.0%}", s["score"], _label(s["status"])] for s in report["scores"]]
+    )
     t.setStyle(
         TableStyle(
             [
@@ -247,17 +334,23 @@ def to_pdf(report: dict) -> bytes:
         )
     )
     story += [t, Paragraph("Compliance gaps", styles["Heading2"])]
+    small = styles["BodyText"].clone("small", fontSize=7.5, leading=9)
     gaps = [
         [
-            Paragraph(f["finding_ref"].split("-")[-1], styles["Normal"]),
-            f["severity"],
-            Paragraph(f["title"], styles["Normal"]),
-            Paragraph("; ".join(r["text"] for r in f.get("recommendations", [])) or "-", styles["Normal"]),
+            Paragraph(escape(f["finding_ref"]), small),
+            Paragraph(_label(f["severity"]), small),
+            Paragraph(f"<b>{escape(f['title'])}</b><br/>{escape(f.get('description') or '')}", small),
+            Paragraph(
+                escape(_text(f.get("evidence")) or "–")
+                + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
+                small,
+            ),
+            Paragraph(escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-"), small),
         ]
         for f in report["gaps"]
     ]
     if gaps:
-        g = Table([["ID", "Severity", "Finding", "Recommendation"]] + gaps, colWidths=[50, 60, 180, 220])
+        g = Table([["ID", "Severity", "Finding", "Evidence and location", "Recommendation"]] + gaps, colWidths=[95, 50, 150, 110, 110], repeatRows=1)
         g.setStyle(
             TableStyle(
                 [
@@ -282,18 +375,22 @@ def to_pdf(report: dict) -> bytes:
         )
     )
     if m.get("standards"):
-        story.append(
-            Table(
-                [["Standard", "Version", "Effective", "Status"]]
-                + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", st["status"]] for st in m["standards"]]
-            )
+        mt = Table(
+            [["Standard", "Version", "Effective", "Status"]]
+            + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", _label(st["status"])] for st in m["standards"]],
+            colWidths=[200, 80, 100, 135],
+            repeatRows=1,
         )
+        mt.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.grey), ("FONTSIZE", (0, 0), (-1, -1), 8)]))
+        story.append(mt)
     story.append(Paragraph("ARB governance", styles["Heading2"]))
     blockers = report.get("open_blocking_findings", [])
     story.append(Paragraph(f"Open mandatory critical findings: {', '.join(blockers) if blockers else 'none'}", styles["Normal"]))
     for a in report.get("approvals", []):
         cond = f" Conditions: {'; '.join(a['conditions'])}." if a.get("conditions") else ""
-        story.append(Paragraph(f"Decision: {a['decision']} by {a['decided_by']} ({a.get('created_date')}) – {a.get('comments')}.{cond}", styles["Normal"]))
+        story.append(
+            Paragraph(f"Decision: {_label(a['decision'])} by {a['decided_by']} ({a.get('created_date')}) – {a.get('comments')}.{cond}", styles["Normal"])
+        )
     if not report.get("approvals"):
         story.append(Paragraph("No ARB decision yet.", styles["Normal"]))
     for w in report.get("waivers", []):
@@ -304,5 +401,7 @@ def to_pdf(report: dict) -> bytes:
                 styles["Normal"],
             )
         )
+    if not report.get("waivers"):
+        story.append(Paragraph("No waivers requested.", styles["Normal"]))
     doc.build(story)
     return buf.getvalue()

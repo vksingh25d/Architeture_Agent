@@ -3,7 +3,10 @@ import type { ReactNode } from 'react';
 import { errorMessage } from '../api/client';
 import { severityColor, statusColor } from '../theme';
 
-const label = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+const FIXED: Record<string, string> = { minor_gaps: 'Minor gaps', significant_gaps: 'Significant gaps', non_compliant: 'Non-compliant' };
+const ACRONYMS: Record<string, string> = { nfr: 'NFR', devops: 'DevOps', devsecops: 'DevSecOps', iam: 'IAM', api: 'API', ai: 'AI', dr: 'DR', arb: 'ARB', sql: 'SQL' };
+const label = (s: string) =>
+  FIXED[s] ?? s.replace(/_/g, ' ').replace(/\b\w+/g, (w) => ACRONYMS[w.toLowerCase()] ?? w[0].toUpperCase() + w.slice(1));
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: ReactNode }) {
   return (
@@ -52,7 +55,7 @@ export function ScoreGauge({ score, size = 120, label: caption }: { score: numbe
       <CircularProgress aria-hidden variant="determinate" value={100} size={size} thickness={5} sx={{ color: 'action.hover', position: 'absolute' }} />
       <CircularProgress aria-hidden variant="determinate" value={value} size={size} thickness={5} sx={{ color }} />
       <Box aria-hidden sx={{ inset: 0, position: 'absolute', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-        <Typography variant={size > 100 ? 'h4' : 'h6'} fontWeight={800}>{score == null ? '–' : Math.round(score)}</Typography>
+        <Typography variant={size > 100 ? 'h4' : 'h6'} fontWeight={800}>{score == null ? '–' : Number.isInteger(score) ? score : score.toFixed(1)}</Typography>
         {caption && <Typography variant="caption" color="text.secondary">{caption}</Typography>}
       </Box>
     </Box>

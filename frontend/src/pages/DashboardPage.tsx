@@ -22,17 +22,21 @@ export default function DashboardPage() {
     <Box>
       <PageHeader title="Architecture governance dashboard" subtitle="Compliance, risk and review throughput across the portfolio"
         actions={
+          <Stack direction="row" spacing={1}>
+          <TextField size="small" label="Search portfolio" placeholder="Name or reference, then Enter" sx={{ minWidth: 240 }}
+            onKeyDown={(e) => { const v = (e.target as HTMLInputElement).value.trim(); if (e.key === 'Enter' && v) nav(`/architectures?search=${encodeURIComponent(v)}`); }} />
           <TextField select size="small" label="Business domain" value={domain} onChange={(e) => setDomain(e.target.value)} sx={{ minWidth: 200 }}>
             <MenuItem value="">All domains</MenuItem>
             {(data.business_domains ?? Object.keys(data.by_business_domain)).map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
           </TextField>
+          </Stack>
         } />
       <Grid container spacing={2.5}>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Architectures" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/architectures')} onKeyDown={(e) => e.key === 'Enter' && nav('/architectures')}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Evaluations" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations')}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. compliance" value={t.average_score ?? '–'} icon={<Speed />} color="#22c55e" /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations?outcome=non_compliant')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations?outcome=non_compliant')}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Pending ARB" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/reviews')} onKeyDown={(e) => e.key === 'Enter' && nav('/reviews')}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. eval time" value={t.average_evaluation_seconds != null ? `${t.average_evaluation_seconds}s` : '–'} icon={<Timer />} color="#8b5cf6" /></Grid>
 
         <Grid size={{ xs: 12, lg: 8 }}>
@@ -95,7 +99,7 @@ export default function DashboardPage() {
               <TableHead><TableRow><TableCell>Agent</TableCell><TableCell align="right">Runs</TableCell><TableCell align="right">Failed</TableCell><TableCell align="right">Avg ms</TableCell><TableCell align="right">Confidence</TableCell></TableRow></TableHead>
               <TableBody>
                 {data.agent_statistics.map((a) => (
-                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{a.avg_confidence != null ? `${Math.round(a.avg_confidence * 100)}%` : '–'}</TableCell></TableRow>
+                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{a.avg_confidence != null ? `${a.avg_confidence != null ? `${Math.round(a.avg_confidence * 100)}%` : '–'}` : '–'}</TableCell></TableRow>
                 ))}
               </TableBody>
             </Table>

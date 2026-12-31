@@ -147,6 +147,8 @@ def parse_vsdx(data: bytes) -> RawDiagram:
         diagram.pages = max(1, len(pages))
         connector_labels: dict[str, str] = {}
         seen_ids: set[str] = set()
+        label_ids: dict[tuple[int, str], str] = {}
+        alias: dict[str, str] = {}
         for page_no, name in enumerate(pages, start=1):
             root = ET.fromstring(zf.read(name))
             for shape in root.iter():
@@ -163,7 +165,11 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     connector_labels[element_id] = text
                 elif text and element_id not in seen_ids:
                     seen_ids.add(element_id)
-                    diagram.shapes.append(RawShape(element_id, text, shape.get("NameU", "") or "", page_no, bbox))
+                    first = label_ids.setdefault((page_no, text.lower()), element_id)
+                    if first != element_id:
+                        alias[element_id] = first
+                    else:
+                        diagram.shapes.append(RawShape(element_id, text, shape.get("NameU", "") or "", page_no, bbox))
             for connect_parent in root.iter():
                 if _strip_ns(connect_parent.tag) != "Connects":
                     continue
@@ -177,8 +183,8 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                         diagram.edges.append(
                             RawEdge(
                                 f"p{page_no}-c{cid}",
-                                f"p{page_no}-s{ends['source']}",
-                                f"p{page_no}-s{ends['target']}",
+                                alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}"),
+                                alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}"),
                                 connector_labels.get(f"p{page_no}-s{cid}", ""),
                                 page_no,
                             )
@@ -187,24 +193,90 @@ def parse_vsdx(data: bytes) -> RawDiagram:
     return diagram
 
 
+def _svg_float(value: str | None) -> float | None:
+    m = re.match(r"\s*(-?\d+(?:\.\d+)?)", value or "")
+    return float(m.group(1)) if m else None
+
+
+def _svg_box(el) -> tuple[float, float, float, float] | None:
+    tag = _strip_ns(el.tag)
+    g = {k: _svg_float(el.get(k)) for k in ("x", "y", "width", "height", "cx", "cy", "rx", "ry", "r")}
+    if tag == "rect" and None not in (g["width"], g["height"]):
+        return g["x"] or 0.0, g["y"] or 0.0, g["width"], g["height"]
+    if tag == "ellipse" and None not in (g["cx"], g["cy"], g["rx"], g["ry"]):
+        return g["cx"] - g["rx"], g["cy"] - g["ry"], 2 * g["rx"], 2 * g["ry"]
+    if tag == "circle" and None not in (g["cx"], g["cy"], g["r"]):
+        return g["cx"] - g["r"], g["cy"] - g["r"], 2 * g["r"], 2 * g["r"]
+    return None
+
+
+def _svg_line_ends(el) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """End points of a line, polyline or absolute open path (arrows between shapes)."""
+    tag = _strip_ns(el.tag)
+    if tag == "line":
+        pts = [(_svg_float(el.get("x1")), _svg_float(el.get("y1"))), (_svg_float(el.get("x2")), _svg_float(el.get("y2")))]
+    elif tag in ("polyline", "path"):
+        raw = el.get("points") if tag == "polyline" else el.get("d")
+        if not raw or (tag == "path" and re.search(r"[a-zHVA]", raw)):
+            return None
+        nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", raw)]
+        pts = list(zip(nums[0::2], nums[1::2], strict=False))
+    else:
+        return None
+    if len(pts) < 2 or any(None in p for p in pts):
+        return None
+    return pts[0], pts[-1]
+
+
+def _svg_distance(pt: tuple[float, float], box: list[float]) -> float:
+    x, y, w, h = box
+    dx = max(x - pt[0], 0, pt[0] - (x + w))
+    dy = max(y - pt[1], 0, pt[1] - (y + h))
+    return (dx * dx + dy * dy) ** 0.5
+
+
 def parse_svg(data: bytes) -> RawDiagram:
+    from app.document_processing.extractor import is_connector_label
+
     diagram = RawDiagram(method="svg_text")
     root = ET.fromstring(data)
     title = next((el for el in root.iter() if _strip_ns(el.tag) == "title"), None)
     diagram.title = title.text if title is not None else None
+    boxes = [b for b in (_svg_box(el) for el in root.iter()) if b and b[2] * b[3] > 0]
     idx = 0
     for el in root.iter():
-        if _strip_ns(el.tag) == "text":
-            label = clean_label(" ".join(t.strip() for t in el.itertext()))
-            if not label:
-                continue
-            idx += 1
-            x, y = el.get("x"), el.get("y")
-            bbox = [float(re.sub(r"[^\d.]", "", x) or 0), float(re.sub(r"[^\d.]", "", y) or 0), 0, 0] if x and y else None
-            if "->" in label or "→" in label:
-                diagram.text.append(label)
-            else:
-                diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
+        if _strip_ns(el.tag) != "text":
+            continue
+        label = clean_label(" ".join(t.strip() for t in el.itertext()))
+        if not label:
+            continue
+        idx += 1
+        if "->" in label or "→" in label:
+            diagram.text.append(label)
+            continue
+        x, y = _svg_float(el.get("x")), _svg_float(el.get("y"))
+        bbox = None
+        if x is not None and y is not None:
+            inside = [b for b in boxes if b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]]
+            bbox = list(min(inside, key=lambda b: b[2] * b[3]) if inside else (x, y, 0.0, 0.0))
+        diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
+    nodes = [s for s in diagram.shapes if s.bbox and not is_connector_label(s.label)]
+    tags = [s for s in diagram.shapes if s.bbox and is_connector_label(s.label)]
+    seen: set[tuple[str, str]] = set()
+    for el in root.iter():
+        ends = _svg_line_ends(el)
+        if not ends or len(nodes) < 2:
+            continue
+        src = min(nodes, key=lambda s: _svg_distance(ends[0], s.bbox))
+        dst = min(nodes, key=lambda s: _svg_distance(ends[1], s.bbox))
+        if src is dst or _svg_distance(ends[0], src.bbox) > 40 or _svg_distance(ends[1], dst.bbox) > 40 or (src.element_id, dst.element_id) in seen:
+            continue
+        seen.add((src.element_id, dst.element_id))
+        mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
+        tag = min(tags, key=lambda s: _svg_distance(mid, s.bbox), default=None)
+        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= 40 else ""
+        both = bool(el.get("marker-start") and el.get("marker-end"))
+        diagram.edges.append(RawEdge(f"svg-edge-{len(seen)}", src.element_id, dst.element_id, label, 1, both))
     return diagram
 
 

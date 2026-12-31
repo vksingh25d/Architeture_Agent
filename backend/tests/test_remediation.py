@@ -82,7 +82,12 @@ async def test_duplicate_upload_is_refused(client):
 
 
 def test_arrow_labels_are_not_components_and_ocr_edges_resolve():
-    assert is_connector_label("HTTPS") and is_connector_label("TDS / OIDC") and is_connector_label("A to B")
+    assert (
+        is_connector_label("HTTPS")
+        and is_connector_label("TDS / OIDC")
+        and not is_connector_label("A to B")
+        and not is_connector_label("Order to Cash Functions")
+    )
     assert not is_connector_label("Azure SQL Database")
     d = text_to_diagram("Orders API (Container Apps) -> Azure SQL [TLS 1.2]", "ocr")
     edges_from_text_lines(d)
@@ -118,3 +123,16 @@ async def test_ownership_download_role_admin_and_denied_audit(client):
     assert any(e["action"] == "auth.failed" for e in logs)
     logs = (await client.get("/api/v1/audit-logs", params={"actor": "solution.architect@demo.local"}, headers=admin)).json()["items"]
     assert any(e["action"] == "access.denied" for e in logs)
+
+
+def test_svg_arrows_become_connections():
+    from app.document_processing.parsers import parse_svg
+
+    svg = b"""<svg xmlns="http://www.w3.org/2000/svg">
+<rect x="10" y="10" width="120" height="40"/><text x="20" y="35">Web App</text>
+<rect x="300" y="10" width="120" height="40"/><text x="310" y="35">Orders API</text>
+<line x1="130" y1="30" x2="300" y2="30" marker-end="url(#a)"/><text x="200" y="25">HTTPS</text>
+</svg>"""
+    d = parse_svg(svg)
+    names = {s.element_id: s.label for s in d.shapes}
+    assert [(names[e.source], names[e.target], e.label) for e in d.edges] == [("Web App", "Orders API", "HTTPS")]

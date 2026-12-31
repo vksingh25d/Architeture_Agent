@@ -13,7 +13,7 @@ from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
 from app.core.versioning import current_standard_version, effective_template_version
-from app.document_processing.extractor import extract_raw, merge, normalize
+from app.document_processing.extractor import extract_raw, flag_missing_connections, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
 from app.models.base import utcnow
@@ -131,6 +131,7 @@ async def process_evaluation(evaluation_id: str) -> None:
         await db.commit()
         try:
             model = await extract_model(db, arch)
+            flag_missing_connections(model)
             if not model.components:
                 raise ValueError(
                     "No architecture components could be extracted from the uploaded documents, so the architecture cannot be scored. "
