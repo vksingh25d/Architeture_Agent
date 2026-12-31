@@ -88,7 +88,13 @@ class SpecialistAgent:
         with_evidence = [f for f in applicable if any(e.type in ("diagram", "standard", "graph") for e in f.evidence) or f.status == "compliant"]
         conf = round(sum(f.confidence for f in applicable) / len(applicable), 2) if applicable else 1.0
         gaps = [f.title for f in applicable if f.status in ("non_compliant", "partially_compliant")]
-        summary = f"{self.name}: {len(passed)}/{len(applicable)} controls compliant." + (f" Key gaps: {'; '.join(gaps[:3])}." if gaps else " No gaps found.")
+        unsure = len(applicable) - len(passed) - len(gaps)
+        summary = (
+            f"{self.name}: {len(passed)}/{len(applicable)} controls compliant, {len(gaps)} failed"
+            + (f", {unsure} with insufficient evidence or needing review" if unsure else "")
+            + "."
+            + (f" Key gaps: {'; '.join(gaps[:3])}." if gaps else " No failed controls.")
+        )
         return AgentResult(
             agent_code=self.code,
             agent_name=self.name,

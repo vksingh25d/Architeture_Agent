@@ -1,8 +1,9 @@
+import secrets
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
@@ -24,7 +25,8 @@ class Settings(BaseSettings):
 
     # Auth: "demo" issues signed local tokens for seeded DEMO users; "entra" validates Microsoft Entra ID JWTs.
     auth_mode: Literal["demo", "entra"] = "demo"
-    demo_token_secret: str = "local-demo-only-not-a-secret"
+    # Random per process unless AEA_DEMO_TOKEN_SECRET is set, so demo tokens cannot be forged from source code.
+    demo_token_secret: str = Field(default_factory=lambda: secrets.token_urlsafe(48))
     entra_tenant_id: str | None = None
     entra_api_audience: str | None = None
 
@@ -60,6 +62,12 @@ class Settings(BaseSettings):
     llm_cost_per_1k_output_tokens: float = 0.01
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173", "http://127.0.0.1:5173"])
     seed_demo_data: bool = True
+
+    @model_validator(mode="after")
+    def _demo_auth_only_locally(self):
+        if self.auth_mode == "demo" and self.environment not in ("local", "test"):
+            raise ValueError("Demo sign-in is only allowed when AEA_ENVIRONMENT is local or test; use AEA_AUTH_MODE=entra")
+        return self
 
 
 @lru_cache

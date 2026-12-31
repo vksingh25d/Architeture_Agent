@@ -1,9 +1,7 @@
+import { Fragment } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { CheckCircle, Error as ErrorIcon, HourglassEmpty, Replay, SkipNext, Sync } from '@mui/icons-material';
-import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, Grid, LinearProgress, List, ListItem, ListItemIcon, ListItemText, MenuItem,
-  Stack, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography,
-} from '@mui/material';
+import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, Grid, LinearProgress, List, ListItem, ListItemIcon, ListItemText, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from '@mui/material';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
 import { Controller, useForm } from 'react-hook-form';
@@ -14,6 +12,7 @@ import { api } from '../api/client';
 import { useApiMutation, useEvaluation, useFinding, useFindings } from '../api/hooks';
 import type { Evaluation } from '../api/types';
 import ArchitectureGraph from '../components/ArchitectureGraph';
+import { formatItem } from '../utils/format';
 import { DemoChip, ErrorAlert, Loading, PageHeader, ScoreGauge, Section, SeverityChip, StatusChip, fmtDate, humanize } from '../components/common';
 import { useAuth } from '../store/auth';
 import { statusColor } from '../theme';
@@ -49,6 +48,14 @@ export default function EvaluationPage() {
         </>} />
       <ErrorAlert error={actionError} />
       {live && <Progress ev={ev} />}
+      {ev.status === 'cancelled' && <Alert severity="warning" sx={{ mb: 2 }}>This evaluation was cancelled before it finished, so it has no score. Retry to run it again.</Alert>}
+      {ev.superseded_by && <Alert severity="info" sx={{ mb: 2 }}>A newer evaluation of this architecture exists; ARB decisions apply to the latest run only. <a href={`/evaluations/${ev.superseded_by_id ?? ev.superseded_by}`}>Open the latest run</a></Alert>}
+      {(ev.approvals ?? []).map((a) => (
+        <Alert key={a.id} severity={a.decision.startsWith('approved') ? 'success' : a.decision === 'rejected' ? 'error' : 'info'} sx={{ mb: 2 }}>
+          <b>ARB decision: {humanize(a.decision)}</b> by {a.decided_by}{a.decided_at ? ` on ${a.decided_at.slice(0, 10)}` : ''}. {a.comments}
+          {a.conditions?.length > 0 && <Box component="ul" sx={{ m: 0, pl: 2 }}>{a.conditions.map((c, i) => <li key={i}>Condition: {c}</li>)}</Box>}
+        </Alert>
+      ))}
       {ev.status === 'failed' && <Alert severity="error" sx={{ mb: 2 }}>Evaluation failed after {ev.attempt} attempt(s): {ev.error_message}</Alert>}
       {ev.status === 'completed' && (
         <>
@@ -57,7 +64,7 @@ export default function EvaluationPage() {
             <Box sx={{ flex: 1 }}>
               <Stack direction="row" spacing={1} sx={{ mb: 1 }}><StatusChip status={ev.outcome} /><StatusChip status={ev.status} /></Stack>
               <Typography>{ev.scoring_explanation?.summary}</Typography>
-              {ev.auto_approval_blocked && (
+              {(ev.open_blocking_findings?.length ?? 0) > 0 && (
                 <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.scoring_explanation?.blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
               )}
             </Box>
@@ -155,7 +162,7 @@ function Findings({ ev }: { ev: Evaluation }) {
   const set = (k: keyof typeof filters) => (e: React.ChangeEvent<HTMLInputElement>) => { setFilters({ ...filters, [k]: e.target.value }); setPage(0); };
   const opts: Record<keyof typeof filters, string[]> = {
     severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: (ev.scores ?? []).map((s) => s.domain),
-    evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_human_review', 'not_applicable'], method: ['rule', 'graph', 'rag_llm'],
+    evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable'], method: ['rule', 'graph', 'rag', 'template'],
   };
   return (
     <Box>
@@ -173,26 +180,29 @@ function Findings({ ev }: { ev: Evaluation }) {
         <TableBody>
           {data?.items.map((f) => (
             <TableRow key={f.id} hover sx={{ cursor: 'pointer' }} onClick={() => setSelected(f.id)}>
-              <TableCell><code>{f.finding_ref.split('-').slice(-1)}</code></TableCell>
+              <TableCell><code title={f.finding_ref}>{f.finding_ref.split('-').slice(-2).join('-')}</code></TableCell>
               <TableCell><Typography variant="body2" fontWeight={600}>{f.title}</Typography>{f.is_mandatory && <Chip size="small" color="error" variant="outlined" label="Mandatory" sx={{ mt: 0.5 }} />}</TableCell>
               <TableCell><SeverityChip severity={f.severity} /></TableCell><TableCell><StatusChip status={f.evaluation_status} /></TableCell><TableCell>{humanize(f.domain)}</TableCell>
-              <TableCell>{f.evaluation_method}</TableCell><TableCell align="right">{Math.round(f.confidence * 100)}%</TableCell><TableCell>{f.remediation_status}</TableCell>
+              <TableCell>{f.evaluation_method}</TableCell><TableCell align="right">{Math.round(f.confidence * 100)}%</TableCell><TableCell>{humanize(f.remediation_status)}{f.review_decision && <Chip size="small" variant="outlined" sx={{ ml: 0.5 }} label={`Reviewed: ${humanize(f.review_decision)}`} />}</TableCell>
             </TableRow>
           ))}
+        {data && !data.items.length && <TableRow><TableCell colSpan={8}><Typography variant="body2" color="text.secondary">No findings match these filters.</Typography></TableCell></TableRow>}
         </TableBody>
       </Table>
       <TablePagination component="div" count={data?.total ?? 0} page={page} rowsPerPage={25} rowsPerPageOptions={[25]} onPageChange={(_, p) => setPage(p)} />
-      <FindingDrawer id={selected} onClose={() => setSelected(undefined)} />
+      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} onClose={() => setSelected(undefined)} />
     </Box>
   );
 }
 
-function FindingDrawer({ id, onClose }: { id?: string; onClose: () => void }) {
+function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation['canonical_model']; onClose: () => void }) {
   const { data: f } = useFinding(id);
   const can = useAuth((s) => s.can);
   const [comment, setComment] = useState('');
   const [waiver, setWaiver] = useState(false);
-  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment }));
+  const [changes, setChanges] = useState({ severity: '', evaluation_status: '', assigned_owner: '', remediation_status: '' });
+  const changed = Object.fromEntries(Object.entries(changes).filter(([, v]) => v));
+  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
   return (
     <Drawer anchor="right" open={!!id} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 620 }, p: 3 } }}>
       {f && (
@@ -205,11 +215,11 @@ function FindingDrawer({ id, onClose }: { id?: string; onClose: () => void }) {
             <Chip size="small" variant="outlined" label={`confidence ${Math.round(f.confidence * 100)}%`} />
           </Stack>
           <Typography sx={{ mb: 2 }}>{f.description}</Typography>
-          {f.component_keys.length > 0 && <Typography variant="body2" sx={{ mb: 2 }}>Affected components: {f.component_keys.join(', ')}{f.diagram_reference ? ` · ${f.diagram_reference}` : ''}</Typography>}
+          {f.component_keys.length > 0 && <Typography variant="body2" sx={{ mb: 2 }}>Affected components: {f.component_keys.map((k) => { const c = model?.components.find((x) => x.id === k); return c ? `${c.name} (${k})` : k; }).join(', ')}{f.diagram_reference ? ` · ${formatItem(f.diagram_reference)}` : ''}</Typography>}
           <Typography variant="h6">Recommendations</Typography>
           <List dense>{f.recommendations?.map((r, i) => <ListItem key={i}><ListItemText primary={r.text} secondary={`Priority ${r.priority} · effort ${r.effort}`} /></ListItem>)}</List>
           <Typography variant="h6">Evidence and citations</Typography>
-          <List dense>{f.evidence?.map((e, i) => <ListItem key={i} alignItems="flex-start"><ListItemText primary={`${e.type}: ${e.reference}`} secondary={e.excerpt} /></ListItem>)}</List>
+          <List dense>{f.evidence?.map((e, i) => <ListItem key={i} alignItems="flex-start"><ListItemText primary={`${humanize(e.type)}: ${formatItem(e.reference)}`} secondary={[formatItem(e.excerpt), e.location && Object.keys(e.location).length ? formatItem(e.location) : null].filter(Boolean).join(' · ')} /></ListItem>)}</List>
           {f.waivers?.map((w) => <Alert key={w.id} severity="info" sx={{ mb: 1 }}>Waiver {w.status}: {w.reason} (expires {w.expiry_date})</Alert>)}
           <Divider sx={{ my: 2 }} />
           {f.review_decision && <Alert severity="success" sx={{ mb: 2 }}>Reviewed: {f.review_decision}. {f.architect_comment}</Alert>}
@@ -218,8 +228,17 @@ function FindingDrawer({ id, onClose }: { id?: string; onClose: () => void }) {
               <Typography variant="h6">Architect review</Typography>
               <ErrorAlert error={review.error} />
               <TextField fullWidth multiline minRows={2} label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} sx={{ my: 1 }} />
+              <Typography variant="caption" color="text.secondary">For a modified review, pick what changes:</Typography>
+              <Stack direction="row" sx={{ my: 1, flexWrap: 'wrap', gap: 1 }}>
+                {([['severity', 'Severity', ['critical', 'high', 'medium', 'low', 'informational']], ['evaluation_status', 'Status', ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable']], ['remediation_status', 'Remediation', ['open', 'in_progress', 'resolved']]] as const).map(([k, label, opts]) => (
+                  <TextField key={k} select size="small" label={label} value={changes[k]} onChange={(e) => setChanges({ ...changes, [k]: e.target.value })} sx={{ minWidth: 150 }}>
+                    <MenuItem value="">Unchanged</MenuItem>{opts.map((o) => <MenuItem key={o} value={o}>{humanize(o)}</MenuItem>)}
+                  </TextField>
+                ))}
+                <TextField size="small" label="Owner" value={changes.assigned_owner} onChange={(e) => setChanges({ ...changes, assigned_owner: e.target.value })} />
+              </Stack>
               <Stack direction="row" spacing={1}>
-                {['accepted', 'rejected', 'modified'].map((d) => <Button key={d} variant={d === 'accepted' ? 'contained' : 'outlined'} disabled={comment.length < 3 || review.isPending} onClick={() => review.mutate({ decision: d })}>{humanize(d)}</Button>)}
+                {['accepted', 'rejected', 'modified'].map((d) => <Button key={d} variant={d === 'accepted' ? 'contained' : 'outlined'} disabled={comment.length < 3 || review.isPending || (d === 'modified' && !Object.keys(changed).length)} onClick={() => review.mutate({ decision: d })}>{humanize(d)}</Button>)}
               </Stack>
             </Box>
           )}
@@ -268,17 +287,40 @@ function WaiverDialog({ open, findingId, onClose }: { open: boolean; findingId: 
 }
 
 function Agents({ ev }: { ev: Evaluation }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const { data } = useFindings(ev.id, { page: 1, page_size: 100 });
+  const byAgent = (name: string) => (data?.items ?? []).filter((f) => f.agent_name === name);
+  const execs = ev.agent_executions ?? [];
+  const total = execs.reduce((n, x) => n + x.input_tokens + x.output_tokens, 0);
   return (
     <Table size="small" aria-label="Agent executions">
       <TableHead><TableRow><TableCell /><TableCell>Agent</TableCell><TableCell>Status</TableCell><TableCell align="right">Duration</TableCell><TableCell align="right">Confidence</TableCell><TableCell align="right">Tokens</TableCell><TableCell>LLM</TableCell><TableCell>Summary</TableCell></TableRow></TableHead>
       <TableBody>
-        {(ev.agent_executions ?? []).map((x) => (
-          <TableRow key={x.id}>
-            <TableCell>{AGENT_ICON[x.status]}</TableCell><TableCell>{x.agent_name}</TableCell><TableCell><StatusChip status={x.status} /></TableCell>
-            <TableCell align="right">{x.duration_ms != null ? `${x.duration_ms} ms` : '–'}</TableCell><TableCell align="right">{x.confidence != null ? `${Math.round(x.confidence * 100)}%` : '–'}</TableCell>
-            <TableCell align="right">{x.input_tokens + x.output_tokens}</TableCell><TableCell>{x.llm_provider ?? '–'}</TableCell><TableCell>{x.error_message ?? x.summary}</TableCell>
-          </TableRow>
-        ))}
+        {execs.map((x) => {
+          const fs = byAgent(x.agent_name);
+          const review = fs.filter((f) => ['requires_review', 'insufficient_evidence'].includes(f.evaluation_status)).length;
+          return (
+            <Fragment key={x.id}>
+              <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
+                <TableCell>{AGENT_ICON[x.status]}</TableCell><TableCell>{x.agent_name}</TableCell><TableCell><StatusChip status={x.status} /></TableCell>
+                <TableCell align="right">{x.duration_ms != null ? `${x.duration_ms} ms` : '–'}</TableCell><TableCell align="right">{x.confidence != null ? `${Math.round(x.confidence * 100)}%` : '–'}</TableCell>
+                <TableCell align="right">{x.input_tokens + x.output_tokens}</TableCell><TableCell>{x.llm_provider ?? '–'}</TableCell>
+                <TableCell>{x.error_message ?? x.summary}{review > 0 && <Chip size="small" color="warning" sx={{ ml: 1 }} label={`${review} need human review`} />}</TableCell>
+              </TableRow>
+              {open === x.id && (
+                <TableRow><TableCell colSpan={8} sx={{ bgcolor: 'action.hover' }}>
+                  {fs.length ? fs.map((f) => (
+                    <Box key={f.id} sx={{ mb: 1 }}>
+                      <Stack direction="row" spacing={1} alignItems="center"><code>{f.finding_ref.split('-').slice(-2).join('-')}</code><SeverityChip severity={f.severity} /><StatusChip status={f.evaluation_status} /><Typography variant="body2" fontWeight={600}>{f.title}</Typography></Stack>
+                      {f.evidence?.slice(0, 2).map((e, i) => <Typography key={i} variant="caption" color="text.secondary" component="div">{humanize(e.type)}: {formatItem(e.reference)} {e.excerpt ? `– ${formatItem(e.excerpt)}` : ''}</Typography>)}
+                    </Box>
+                  )) : <Typography variant="body2" color="text.secondary">This agent produced no findings (consolidation and supervision agents only coordinate).</Typography>}
+                </TableCell></TableRow>
+              )}
+            </Fragment>
+          );
+        })}
+        {execs.length > 0 && <TableRow><TableCell /><TableCell colSpan={4}><b>Total</b></TableCell><TableCell align="right"><b>{total}</b></TableCell><TableCell colSpan={2} /></TableRow>}
       </TableBody>
     </Table>
   );
@@ -286,12 +328,16 @@ function Agents({ ev }: { ev: Evaluation }) {
 
 function Model({ ev }: { ev: Evaluation }) {
   const m = ev.canonical_model;
+  const { data } = useFindings(ev.id, { page: 1, page_size: 100 });
+  const hot = (data?.items ?? [])
+    .filter((f) => ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (f.severity === 'critical' || f.is_mandatory || f.evaluation_method === 'graph'))
+    .flatMap((f) => f.component_keys);
   if (!m) return <Alert severity="info">No model extracted.</Alert>;
   return (
     <Grid container spacing={2}>
       <Grid size={12}>
         <Section title={`Canonical model · ${m.components.length} components · ${m.connections.length} connections · extraction confidence ${Math.round(m.extraction_confidence * 100)}%`}>
-          <ArchitectureGraph model={m} />
+          <ArchitectureGraph model={m} highlight={hot} />
         </Section>
       </Grid>
       <Grid size={{ xs: 12, lg: 8 }}>
@@ -336,18 +382,22 @@ function Decision({ ev }: { ev: Evaluation }) {
   const [done, setDone] = useState<string | null>(null);
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof decisionSchema>>({ resolver: zodResolver(decisionSchema), defaultValues: { decision: 'approved_with_conditions', comments: '', conditions: '' } });
   if (!can('approval:decide')) return <Alert severity="info">Only ARB reviewers can record a decision. Sign in as the ARB reviewer demo user.</Alert>;
-  if (user?.email === ev.created_by) return <Alert severity="warning">You started this evaluation, so you cannot approve it (segregation of duties).</Alert>;
+  if (user?.email && [ev.created_by, ev.architecture_created_by].includes(user.email)) return <Alert severity="warning">You submitted this architecture or started this evaluation, so you cannot record its ARB decision (segregation of duties).</Alert>;
+  const final = ev.approvals?.find((a) => !['deferred', 'escalated'].includes(a.decision));
+  if (final && !done) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
+  if (ev.superseded_by) return <Alert severity="info">A newer evaluation exists. Record the ARB decision on the latest run.</Alert>;
   async function send(v: z.infer<typeof decisionSchema>) {
     try {
       await api.post(`/evaluations/${ev.id}/approvals`, { decision: v.decision, comments: v.comments, conditions: v.conditions.split('\n').map((c) => c.trim()).filter(Boolean) });
+      setError(null);
       setDone(v.decision);
-      qc.invalidateQueries({ queryKey: ['pending-reviews'] });
+      qc.invalidateQueries();
     } catch (e) { setError(e); }
     setConfirm(null);
   }
   return (
     <Section title="Record ARB decision">
-      {ev.auto_approval_blocked && <Alert severity="error" sx={{ mb: 2 }}>Mandatory critical controls failed. Approval is refused until each blocking finding is resolved or has an approved waiver.</Alert>}
+      {(ev.open_blocking_findings?.length ?? 0) > 0 && <Alert severity="error" sx={{ mb: 2 }}>Mandatory critical controls failed. Approval is refused until each blocking finding is resolved or has an approved waiver.</Alert>}
       <ErrorAlert error={error} />
       {done && <Alert severity="success" sx={{ mb: 2 }}>Decision recorded: {humanize(done)}</Alert>}
       <Stack component="form" spacing={2} onSubmit={handleSubmit((v) => setConfirm(v))} noValidate>

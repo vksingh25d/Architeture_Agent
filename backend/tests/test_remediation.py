@@ -1,0 +1,176 @@
+"""Regression tests for the tester findings: upload validation, token forgery and diagram extraction."""
+
+import base64
+import time
+import zlib
+
+import jwt
+import pytest
+
+from app.core.config import get_settings
+from app.document_processing.extractor import is_connector_label
+from app.document_processing.parsers import edges_from_text_lines
+from app.integrations.document_intelligence import text_to_diagram
+
+DRAWIO = b'<mxfile><diagram id="d"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="Orders API" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>'
+
+
+async def _headers(client, email="ea.lead@demo.local"):
+    token = (await client.post("/api/v1/auth/demo-login", json={"email": email})).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _claims(**over):
+    now = int(time.time())
+    return {"sub": "x", "email": "mallory@evil.test", "name": "M", "roles": ["Administrator"], "iss": "aea-demo", "iat": now, "exp": now + 3600, **over}
+
+
+@pytest.mark.asyncio
+async def test_forged_and_query_string_tokens_are_refused(client):
+    for key in ("local-demo-only-not-a-secret", get_settings().demo_token_secret):
+        forged = jwt.encode(_claims(), key, algorithm="HS256")
+        assert (await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {forged}"})).status_code == 401
+    real = (await _headers(client))["Authorization"].split()[1]
+    assert (await client.get(f"/api/v1/auth/me?access_token={real}")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_demo_token_roles_come_from_the_user_record(client):
+    ea = await _headers(client)
+    me = (await client.get("/api/v1/auth/me", headers=ea)).json()
+    escalated = jwt.encode(_claims(sub=me["id"], email=me["email"]), get_settings().demo_token_secret, algorithm="HS256")
+    me2 = (await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {escalated}"})).json()
+    assert "Administrator" not in me2["roles"]
+
+
+async def _upload(client, headers, name, data):
+    arch = (await client.get("/api/v1/architectures", headers=headers)).json()["items"][0]
+    return await client.post(f"/api/v1/architectures/{arch['id']}/documents", headers=headers, files={"file": (name, data, "application/octet-stream")})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,data",
+    [
+        ("pom.xml", b"<project><name>pom</name></project>"),
+        ("diagram.svg", b"<html><script>alert(document.domain)</script></html>"),
+        ("logo.svg", b'<svg xmlns="http://www.w3.org/2000/svg"><rect onload="alert(1)"/></svg>'),
+        ("invoice.php.png", b"\x89PNG\r\n\x1a\n" + b"<?php system($_GET['c']); ?>"),
+        ("a\x01b.png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"\x00" * 40 + b"IEND\xaeB`\x82"),
+        ("broken.drawio", b"<mxfile><diagram>"),
+    ],
+)
+async def test_invalid_diagrams_are_rejected(client, name, data):
+    r = await _upload(client, await _headers(client), name, data)
+    assert r.status_code == 422, r.text
+
+
+@pytest.mark.asyncio
+async def test_decompression_bomb_is_rejected(client):
+    c = zlib.compressobj(9, zlib.DEFLATED, -15)
+    payload = c.compress(b"A" * (30 * 1024 * 1024)) + c.flush()
+    bomb = b"<mxfile><diagram id='b'>" + base64.b64encode(payload) + b"</diagram></mxfile>"
+    r = await _upload(client, await _headers(client), "bomb.drawio", bomb)
+    assert r.status_code == 422 and "20 MB" in r.text
+
+
+@pytest.mark.asyncio
+async def test_duplicate_upload_is_refused(client):
+    ea = await _headers(client)
+    assert (await _upload(client, ea, "dup.drawio", DRAWIO)).status_code == 201
+    assert (await _upload(client, ea, "dup-again.drawio", DRAWIO)).status_code == 409
+
+
+def test_arrow_labels_are_not_components_and_ocr_edges_resolve():
+    assert (
+        is_connector_label("HTTPS")
+        and is_connector_label("TDS / OIDC")
+        and not is_connector_label("A to B")
+        and not is_connector_label("Order to Cash Functions")
+    )
+    assert not is_connector_label("Azure SQL Database")
+    d = text_to_diagram("Orders API (Container Apps) -> Azure SQL [TLS 1.2]", "ocr")
+    edges_from_text_lines(d)
+    assert [e.label for e in d.edges] == ["TLS 1.2"]
+
+
+@pytest.mark.asyncio
+async def test_ownership_download_role_admin_and_denied_audit(client):
+    ea = await _headers(client)
+    sa = await _headers(client, "solution.architect@demo.local")
+    admin = await _headers(client, "admin@demo.local")
+    arch = (
+        await client.post("/api/v1/architectures", json={"name": "Owned by the EA lead", "domain": "R&D", "architecture_type": "solution"}, headers=ea)
+    ).json()
+    r = await client.patch(f"/api/v1/architectures/{arch['id']}", json={"description": "not mine"}, headers=sa)
+    assert r.status_code == 403
+    up = await client.post(f"/api/v1/architectures/{arch['id']}/documents", files={"file": ("own.drawio", DRAWIO, "application/xml")}, headers=ea)
+    assert up.status_code == 201
+    dl = await client.get(f"/api/v1/architectures/{arch['id']}/documents/{up.json()['id']}/content", headers=sa)
+    assert dl.status_code == 200 and dl.content == DRAWIO and "attachment" in dl.headers["content-disposition"]
+
+    url = "/api/v1/admin/users/auditor@demo.local/roles"
+    assert (await client.put(url, json={"roles": ["Auditor", "ARB Reviewer"]}, headers=sa)).status_code == 403
+    r = await client.put(url, json={"roles": ["Auditor", "ARB Reviewer"]}, headers=admin)
+    assert r.status_code == 200 and set(r.json()["roles"]) == {"Auditor", "ARB Reviewer"}
+    me = (await client.get("/api/v1/auth/me", headers=await _headers(client, "auditor@demo.local"))).json()
+    assert "approval:decide" in me["permissions"]
+    assert (await client.put(url, json={"roles": ["Auditor"]}, headers=admin)).status_code == 200
+    assert (await client.put("/api/v1/admin/users/admin@demo.local/roles", json={"roles": ["Auditor"]}, headers=admin)).status_code == 422
+
+    await client.post("/api/v1/auth/demo-login", json={"email": "nobody@demo.local"})
+    logs = (await client.get("/api/v1/audit-logs", params={"actor": "nobody@demo.local"}, headers=admin)).json()["items"]
+    assert any(e["action"] == "auth.failed" for e in logs)
+    logs = (await client.get("/api/v1/audit-logs", params={"actor": "solution.architect@demo.local"}, headers=admin)).json()["items"]
+    assert any(e["action"] == "access.denied" for e in logs)
+
+
+def test_svg_arrows_become_connections():
+    from app.document_processing.parsers import parse_svg
+
+    svg = b"""<svg xmlns="http://www.w3.org/2000/svg">
+<rect x="10" y="10" width="120" height="40"/><text x="20" y="35">Web App</text>
+<rect x="300" y="10" width="120" height="40"/><text x="310" y="35">Orders API</text>
+<line x1="130" y1="30" x2="300" y2="30" marker-end="url(#a)"/><text x="200" y="25">HTTPS</text>
+</svg>"""
+    d = parse_svg(svg)
+    names = {s.element_id: s.label for s in d.shapes}
+    assert [(names[e.source], names[e.target], e.label) for e in d.edges] == [("Web App", "Orders API", "HTTPS")]
+
+
+@pytest.mark.asyncio
+async def test_standard_retire_edit_and_bad_domain(client):
+    admin = await _headers(client, "admin@demo.local")
+    sec = await _headers(client, "security.architect@demo.local")
+    body = {"standard_id": "QA-777", "name": "Retire me", "domain": "made_up_domain", "content": "x" * 40, "effective_date": "2026-01-01"}
+    r = await client.post("/api/v1/standards", json=body, headers=admin)
+    assert r.status_code == 422 and r.json()["error"]["details"]["allowed"]
+    body["domain"] = "security"
+    std = (await client.post("/api/v1/standards", json=body, headers=admin)).json()
+    vid = std["versions"][0]["id"]
+    assert (await client.post(f"/api/v1/standards/{std['id']}/versions/{vid}/approve", headers=sec)).status_code == 200
+    r = await client.post(f"/api/v1/standards/{std['id']}/versions/{vid}/retire", headers=sec)
+    assert r.status_code == 200 and r.json()["versions"][0]["approval_status"] == "retired"
+    r = await client.patch(f"/api/v1/standards/{std['id']}", json={"owner": "Platform team", "severity": "critical"}, headers=admin)
+    assert r.status_code == 200 and r.json()["severity"] == "critical"
+    assert (await client.patch(f"/api/v1/standards/{std['id']}", json={"domain": "x"}, headers=admin)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_document_version_and_reference_lookup(client):
+    ea = await _headers(client)
+    body = {"name": "Bad version", "domain": "R&D", "architecture_type": "solution", "document_version": "final"}
+    assert (await client.post("/api/v1/architectures", json=body, headers=ea)).status_code == 422
+    evs = (await client.get("/api/v1/evaluations", headers=ea)).json()["items"]
+    if evs:
+        r = await client.get(f"/api/v1/evaluations/{evs[0]['reference']}", headers=ea)
+        assert r.status_code == 200 and r.json()["id"] == evs[0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_bad_input_returns_4xx_with_reference(client):
+    ea = await _headers(client)
+    r = await client.post("/api/v1/auth/demo-login", json={"email": ["a"]})
+    assert r.status_code == 422 and r.json()["error"]["correlation_id"]
+    assert (await client.get("/api/v1/evaluations/does-not-exist/findings", headers=ea)).status_code == 404
+    assert (await client.get("/api/v1/knowledge/search", params={"q": "tls", "top_k": -3}, headers=ea)).status_code == 422

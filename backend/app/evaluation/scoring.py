@@ -23,6 +23,7 @@ OUTCOME_LABEL = {
     "significant_gaps": "Changes required",
     "non_compliant": "Not compliant",
 }
+OUTCOME_NAME = {"compliant": "Compliant", "minor_gaps": "Minor gaps", "significant_gaps": "Significant gaps", "non_compliant": "Non-compliant"}
 
 
 @dataclass
@@ -58,14 +59,30 @@ def classify(score: float) -> str:
 def domain_score(result: AgentResult, weight: float) -> DomainScore:
     applicable = [f for f in result.findings if f.status != "not_applicable"]
     if not applicable:
-        score = 100.0
+        return DomainScore(
+            domain=result.domain,
+            weight=weight,
+            score=0.0,
+            weighted_score=0.0,
+            status="not_assessed",
+            controls_evaluated=0,
+            controls_passed=0,
+            evidence_coverage=result.evidence_coverage,
+            agent_confidence=result.confidence,
+            explanation="No applicable controls could be evaluated, so this domain is not assessed and is excluded from the overall score.",
+        )
     else:
         total = sum(SEVERITY_WEIGHT[f.severity] for f in applicable)
         earned = sum(SEVERITY_WEIGHT[f.severity] * STATUS_POINTS.get(f.status, 0.0) for f in applicable)
         score = round(100 * earned / total, 1)
     failed = [f for f in applicable if f.status in ("non_compliant", "partially_compliant")]
-    expl = f"{len(applicable)} applicable controls; {len(applicable) - len(failed)} passed." + (
-        f" Gaps: {', '.join(f.title for f in failed[:4])}." if failed else ""
+    passed = [f for f in applicable if f.status == "compliant"]
+    unsure = len(applicable) - len(passed) - len(failed)
+    expl = (
+        f"{len(applicable)} applicable controls; {len(passed)} passed, {len(failed)} failed"
+        + (f", {unsure} insufficient evidence or needing review" if unsure else "")
+        + "."
+        + (f" Gaps: {', '.join(f.title for f in failed[:4])}." if failed else "")
     )
     return DomainScore(
         domain=result.domain,
@@ -74,7 +91,7 @@ def domain_score(result: AgentResult, weight: float) -> DomainScore:
         weighted_score=round(score * weight, 2),
         status=classify(score),
         controls_evaluated=len(applicable),
-        controls_passed=len(applicable) - len(failed),
+        controls_passed=len(passed),
         evidence_coverage=result.evidence_coverage,
         agent_confidence=result.confidence,
         explanation=expl,
@@ -85,13 +102,17 @@ def score(results: list[AgentResult], weights: dict[str, float] | None = None) -
     weights = weights or DEFAULT_WEIGHTS
     by_domain = {r.domain: r for r in results if r.domain in weights}
     domains = [domain_score(r, weights[d]) for d, r in by_domain.items()]
-    active_weight = sum(d.weight for d in domains) or 1.0
-    overall = round(sum(d.score * d.weight for d in domains) / active_weight, 1)
+    assessed = [d for d in domains if d.status != "not_assessed"]
+    active_weight = sum(d.weight for d in assessed) or 1.0
+    overall = round(sum(d.score * d.weight for d in assessed) / active_weight, 1)
     findings = [f for r in results for f in r.findings]
     risk = {s: sum(1 for f in findings if f.severity == s and f.status in ("non_compliant", "partially_compliant")) for s in SEVERITY_WEIGHT}
     blocking = [f.finding_id for f in findings if f.is_mandatory and f.severity == "critical" and f.status == "non_compliant"]
     outcome = classify(overall)
-    explanation = [f"{d.domain}: {d.score} x {d.weight:.0%} = {d.weighted_score}" for d in domains]
+    explanation = [
+        f"{d.domain}: not assessed (no applicable controls)" if d.status == "not_assessed" else f"{d.domain}: {d.score} x {d.weight:.0%} = {d.weighted_score}"
+        for d in domains
+    ]
     if active_weight < 0.999:
         explanation.append(f"Weights re-normalized over evaluated domains (sum {active_weight:.2f}).")
     if blocking:

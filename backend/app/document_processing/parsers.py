@@ -1,5 +1,6 @@
 """Format-specific extractors. Each returns a RawDiagram: shapes, edges, groups and free text with source references."""
 
+import html
 import io
 import re
 import zipfile
@@ -46,10 +47,57 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[-1]
 
 
+MAX_INFLATED_BYTES = 20 * 1024 * 1024
+_ACTIVE_XML = re.compile(rb"<\s*(script|iframe|embed|object)\b|\son[a-z]+\s*=\s*[\"']|javascript:|(?:href|src)\s*=\s*[\"']\s*data:", re.I)
+_ACTIVE_BINARY = re.compile(rb"<\?php|<\?[\x20-\x7e]{1,200}?\?>|<\s*script\b", re.I)
+
+
+class DiagramRejected(ValueError):
+    pass
+
+
+def _inflate(data: bytes) -> bytes:
+    """Raw-deflate with a hard cap, so a small compressed diagram cannot exhaust memory."""
+    import zlib
+
+    d = zlib.decompressobj(-15)
+    raw = d.decompress(data, MAX_INFLATED_BYTES)
+    if d.unconsumed_tail:
+        raise DiagramRejected("The compressed diagram expands beyond 20 MB and was rejected")
+    return raw
+
+
+def validate_upload(fmt: str, data: bytes) -> None:
+    """Deep content check at upload time (beyond magic bytes); raises DiagramRejected."""
+    if (fmt in ("svg", "drawio") and (_ACTIVE_XML.search(data) or _ACTIVE_XML.search(html.unescape(data.decode("utf-8", "ignore")).encode()))) or (
+        fmt == "image" and _ACTIVE_BINARY.search(data)
+    ):
+        raise DiagramRejected("The file contains active content (scripts, event handlers or embedded code) and was rejected")
+    try:
+        if fmt == "svg":
+            if _strip_ns(ET.fromstring(data).tag) != "svg":
+                raise DiagramRejected("This file is not an SVG document (no <svg> root element)")
+        elif fmt == "drawio":
+            parse_drawio(data)
+        elif fmt == "vsdx":
+            parse_vsdx(data)
+        elif fmt == "image":
+            if data.startswith(b"\x89PNG"):
+                if data[12:16] != b"IHDR" or b"IEND" not in data[-16:]:
+                    raise DiagramRejected("The PNG image is truncated or malformed")
+            elif not data.rstrip(b"\x00\r\n ").endswith(b"\xff\xd9"):
+                raise DiagramRejected("The JPEG image is truncated or malformed")
+        elif fmt == "pdf" and b"%%EOF" not in data[-2048:]:
+            raise DiagramRejected("The PDF is truncated or malformed")
+    except DiagramRejected:
+        raise
+    except Exception as e:
+        raise DiagramRejected(f"The {fmt} file could not be parsed ({type(e).__name__}); it may be malformed or use forbidden XML features") from e
+
+
 def parse_drawio(data: bytes) -> RawDiagram:
     import base64
     import urllib.parse
-    import zlib
 
     root = ET.fromstring(data)
     diagram = RawDiagram(method="drawio_xml")
@@ -59,7 +107,7 @@ def parse_drawio(data: bytes) -> RawDiagram:
         for page_no, d in enumerate(diagrams, start=1):
             model = d.find("mxGraphModel")
             if model is None and (d.text or "").strip():
-                raw = zlib.decompress(base64.b64decode(d.text.strip()), -15)
+                raw = _inflate(base64.b64decode(d.text.strip()))
                 model = ET.fromstring(urllib.parse.unquote(raw.decode()))
             if model is not None:
                 models.append((page_no, model))
@@ -96,8 +144,14 @@ def parse_drawio(data: bytes) -> RawDiagram:
 def parse_vsdx(data: bytes) -> RawDiagram:
     diagram = RawDiagram(method="visio_vsdx")
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        if sum(i.file_size for i in zf.infolist()) > 2 * MAX_INFLATED_BYTES or len(zf.infolist()) > 5000:
+            raise DiagramRejected("The Visio package expands beyond 40 MB and was rejected")
         pages = sorted(n for n in zf.namelist() if re.match(r"visio/pages/page\d+\.xml$", n))
         diagram.pages = max(1, len(pages))
+        connector_labels: dict[str, str] = {}
+        seen_ids: set[str] = set()
+        label_ids: dict[tuple[int, str], str] = {}
+        alias: dict[str, str] = {}
         for page_no, name in enumerate(pages, start=1):
             root = ET.fromstring(zf.read(name))
             for shape in root.iter():
@@ -109,10 +163,16 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                 bbox = None
                 if cells.get("PinX") and cells.get("Width"):
                     bbox = [float(cells["PinX"]), float(cells.get("PinY", 0)), float(cells["Width"]), float(cells.get("Height", 0))]
-                if text:
-                    diagram.shapes.append(RawShape(f"p{page_no}-s{shape.get('ID')}", text, shape.get("NameU", "") or "", page_no, bbox))
-                elif cells.get("BeginX") is not None:
-                    diagram.shapes.append(RawShape(f"p{page_no}-s{shape.get('ID')}", "", "connector", page_no, bbox))
+                element_id = f"p{page_no}-s{shape.get('ID')}"
+                if cells.get("BeginX") is not None or "connector" in (shape.get("NameU") or "").lower():
+                    connector_labels[element_id] = text
+                elif text and element_id not in seen_ids:
+                    seen_ids.add(element_id)
+                    first = label_ids.setdefault((page_no, text.lower()), element_id)
+                    if first != element_id:
+                        alias[element_id] = first
+                    else:
+                        diagram.shapes.append(RawShape(element_id, text, shape.get("NameU", "") or "", page_no, bbox))
             for connect_parent in root.iter():
                 if _strip_ns(connect_parent.tag) != "Connects":
                     continue
@@ -121,15 +181,14 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     cid = connect.get("FromSheet")
                     end = connect.get("FromCell")
                     by_connector.setdefault(cid, {})["source" if end == "BeginX" else "target"] = connect.get("ToSheet")
-                labels = {s.element_id: s.label for s in diagram.shapes}
                 for cid, ends in by_connector.items():
                     if "source" in ends and "target" in ends:
                         diagram.edges.append(
                             RawEdge(
                                 f"p{page_no}-c{cid}",
-                                f"p{page_no}-s{ends['source']}",
-                                f"p{page_no}-s{ends['target']}",
-                                labels.get(f"p{page_no}-s{cid}", ""),
+                                alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}"),
+                                alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}"),
+                                connector_labels.get(f"p{page_no}-s{cid}", ""),
                                 page_no,
                             )
                         )
@@ -137,24 +196,90 @@ def parse_vsdx(data: bytes) -> RawDiagram:
     return diagram
 
 
+def _svg_float(value: str | None) -> float | None:
+    m = re.match(r"\s*(-?\d+(?:\.\d+)?)", value or "")
+    return float(m.group(1)) if m else None
+
+
+def _svg_box(el) -> tuple[float, float, float, float] | None:
+    tag = _strip_ns(el.tag)
+    g = {k: _svg_float(el.get(k)) for k in ("x", "y", "width", "height", "cx", "cy", "rx", "ry", "r")}
+    if tag == "rect" and None not in (g["width"], g["height"]):
+        return g["x"] or 0.0, g["y"] or 0.0, g["width"], g["height"]
+    if tag == "ellipse" and None not in (g["cx"], g["cy"], g["rx"], g["ry"]):
+        return g["cx"] - g["rx"], g["cy"] - g["ry"], 2 * g["rx"], 2 * g["ry"]
+    if tag == "circle" and None not in (g["cx"], g["cy"], g["r"]):
+        return g["cx"] - g["r"], g["cy"] - g["r"], 2 * g["r"], 2 * g["r"]
+    return None
+
+
+def _svg_line_ends(el) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """End points of a line, polyline or absolute open path (arrows between shapes)."""
+    tag = _strip_ns(el.tag)
+    if tag == "line":
+        pts = [(_svg_float(el.get("x1")), _svg_float(el.get("y1"))), (_svg_float(el.get("x2")), _svg_float(el.get("y2")))]
+    elif tag in ("polyline", "path"):
+        raw = el.get("points") if tag == "polyline" else el.get("d")
+        if not raw or (tag == "path" and re.search(r"[a-zHVA]", raw)):
+            return None
+        nums = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", raw)]
+        pts = list(zip(nums[0::2], nums[1::2], strict=False))
+    else:
+        return None
+    if len(pts) < 2 or any(None in p for p in pts):
+        return None
+    return pts[0], pts[-1]
+
+
+def _svg_distance(pt: tuple[float, float], box: list[float]) -> float:
+    x, y, w, h = box
+    dx = max(x - pt[0], 0, pt[0] - (x + w))
+    dy = max(y - pt[1], 0, pt[1] - (y + h))
+    return (dx * dx + dy * dy) ** 0.5
+
+
 def parse_svg(data: bytes) -> RawDiagram:
+    from app.document_processing.extractor import is_connector_label
+
     diagram = RawDiagram(method="svg_text")
     root = ET.fromstring(data)
     title = next((el for el in root.iter() if _strip_ns(el.tag) == "title"), None)
     diagram.title = title.text if title is not None else None
+    boxes = [b for b in (_svg_box(el) for el in root.iter()) if b and b[2] * b[3] > 0]
     idx = 0
     for el in root.iter():
-        if _strip_ns(el.tag) == "text":
-            label = clean_label(" ".join(t.strip() for t in el.itertext()))
-            if not label:
-                continue
-            idx += 1
-            x, y = el.get("x"), el.get("y")
-            bbox = [float(re.sub(r"[^\d.]", "", x) or 0), float(re.sub(r"[^\d.]", "", y) or 0), 0, 0] if x and y else None
-            if "->" in label or "→" in label:
-                diagram.text.append(label)
-            else:
-                diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
+        if _strip_ns(el.tag) != "text":
+            continue
+        label = clean_label(" ".join(t.strip() for t in el.itertext()))
+        if not label:
+            continue
+        idx += 1
+        if "->" in label or "→" in label:
+            diagram.text.append(label)
+            continue
+        x, y = _svg_float(el.get("x")), _svg_float(el.get("y"))
+        bbox = None
+        if x is not None and y is not None:
+            inside = [b for b in boxes if b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]]
+            bbox = list(min(inside, key=lambda b: b[2] * b[3]) if inside else (x, y, 0.0, 0.0))
+        diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
+    nodes = [s for s in diagram.shapes if s.bbox and not is_connector_label(s.label)]
+    tags = [s for s in diagram.shapes if s.bbox and is_connector_label(s.label)]
+    seen: set[tuple[str, str]] = set()
+    for el in root.iter():
+        ends = _svg_line_ends(el)
+        if not ends or len(nodes) < 2:
+            continue
+        src = min(nodes, key=lambda s: _svg_distance(ends[0], s.bbox))
+        dst = min(nodes, key=lambda s: _svg_distance(ends[1], s.bbox))
+        if src is dst or _svg_distance(ends[0], src.bbox) > 40 or _svg_distance(ends[1], dst.bbox) > 40 or (src.element_id, dst.element_id) in seen:
+            continue
+        seen.add((src.element_id, dst.element_id))
+        mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
+        tag = min(tags, key=lambda s: _svg_distance(mid, s.bbox), default=None)
+        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= 40 else ""
+        both = bool(el.get("marker-start") and el.get("marker-end"))
+        diagram.edges.append(RawEdge(f"svg-edge-{len(seen)}", src.element_id, dst.element_id, label, 1, both))
     return diagram
 
 
@@ -183,17 +308,22 @@ def parse_pdf(data: bytes) -> RawDiagram:
 _ARROW = re.compile(r"^\s*(?P<src>.+?)\s*(?:->|→)\s*(?P<dst>.+?)\s*(?:\[(?P<label>[^\]]+)\]|\((?P<label2>[^)]+)\))?\s*$")
 
 
+def _shape_key(name: str) -> str:
+    """'Orders API (Container Apps)' and 'Orders API' name the same shape."""
+    return re.sub(r"[\[(].*?[\])]", "", name).strip().lower()
+
+
 def edges_from_text_lines(diagram: RawDiagram) -> None:
     """Resolve 'A -> B [HTTPS]' annotations (OCR, PDF, SVG) into edges between known shapes."""
-    by_label = {s.label.lower(): s.element_id for s in diagram.shapes}
+    by_label = {_shape_key(s.label): s.element_id for s in diagram.shapes}
     remaining = []
     for line in diagram.text:
         match = _ARROW.match(line)
         if not match:
             remaining.append(line)
             continue
-        src = by_label.get(match.group("src").strip().lower())
-        dst = by_label.get(match.group("dst").strip().lower())
+        src = by_label.get(_shape_key(match.group("src")))
+        dst = by_label.get(_shape_key(match.group("dst")))
         if src and dst:
             label = match.group("label") or match.group("label2") or ""
             diagram.edges.append(RawEdge(f"txt-{len(diagram.edges) + 1}", src, dst, label, 1))

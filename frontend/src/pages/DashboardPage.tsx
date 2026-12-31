@@ -1,5 +1,5 @@
 import { AccountTree, Assessment, Gavel, Speed, Timer, Warning } from '@mui/icons-material';
-import { Box, Grid, List, ListItemButton, ListItemText, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Box, Chip, Grid, List, ListItemButton, ListItemText, MenuItem, Stack, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -16,23 +16,32 @@ export default function DashboardPage() {
   if (isLoading) return <Loading />;
   if (error || !data) return <ErrorAlert error={error} />;
   const t = data.totals;
-  const risk = Object.entries(data.risk_counts).map(([name, value]) => ({ name, value }));
-  const status = Object.entries(data.architecture_status).map(([name, value]) => ({ name: humanize(name), value }));
+  const risk = Object.entries(data.risk_counts).map(([name, value]) => ({ key: name, name, value }));
+  const status = Object.entries(data.architecture_status).map(([name, value]) => ({ key: name, name: humanize(name), value }));
   return (
     <Box>
       <PageHeader title="Architecture governance dashboard" subtitle="Compliance, risk and review throughput across the portfolio"
         actions={
+          <Stack direction="row" spacing={1}>
+          <TextField size="small" label="Search portfolio" placeholder="Name or reference, then Enter" sx={{ minWidth: 240 }}
+            onKeyDown={(e) => { const v = (e.target as HTMLInputElement).value.trim(); if (e.key === 'Enter' && v) nav(`/architectures?search=${encodeURIComponent(v)}`); }} />
           <TextField select size="small" label="Business domain" value={domain} onChange={(e) => setDomain(e.target.value)} sx={{ minWidth: 200 }}>
             <MenuItem value="">All domains</MenuItem>
-            {Object.keys(data.by_business_domain).map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+            {(data.business_domains ?? Object.keys(data.by_business_domain)).map((d) => <MenuItem key={d} value={d}>{d}</MenuItem>)}
           </TextField>
+          </Stack>
         } />
+      <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1, mb: 2 }}>
+        {['under_evaluation', 'approved', 'approved_with_conditions', 'rejected'].map((k) => (
+          <Chip key={k} clickable label={`${humanize(k)}: ${t[k] ?? 0}`} onClick={() => nav(`/architectures?status=${k === 'under_evaluation' ? 'evaluating' : k}`)} />
+        ))}
+      </Stack>
       <Grid container spacing={2.5}>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Architectures" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/architectures')} onKeyDown={(e) => e.key === 'Enter' && nav('/architectures')}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Evaluations" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations')}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. compliance" value={t.average_score ?? '–'} icon={<Speed />} color="#22c55e" /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations?outcome=non_compliant')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations?outcome=non_compliant')}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Pending ARB" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/reviews')} onKeyDown={(e) => e.key === 'Enter' && nav('/reviews')}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. eval time" value={t.average_evaluation_seconds != null ? `${t.average_evaluation_seconds}s` : '–'} icon={<Timer />} color="#8b5cf6" /></Grid>
 
         <Grid size={{ xs: 12, lg: 8 }}>
@@ -41,6 +50,7 @@ export default function DashboardPage() {
               <LineChart data={data.compliance_trend}>
                 <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="date" /><YAxis domain={[0, 100]} /><Tooltip /><Legend />
                 <Line type="monotone" dataKey="average_score" name="Average score" stroke="#4f46e5" strokeWidth={3} dot={{ r: 5 }} />
+                <Line type="monotone" dataKey="reviews" name="Reviews" stroke="#f59e0b" strokeWidth={2} dot={{ r: 4 }} />
               </LineChart>
             </ResponsiveContainer>
           </Section>
@@ -49,7 +59,7 @@ export default function DashboardPage() {
           <Section title="Open risks by severity">
             <ResponsiveContainer width="100%" height={260}>
               <PieChart>
-                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label>
+                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label cursor="pointer" onClick={() => nav('/evaluations')}>
                   {risk.map((r) => <Cell key={r.name} fill={severityColor[r.name]} />)}
                 </Pie>
                 <Tooltip /><Legend />
@@ -72,7 +82,7 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height={300}>
               <BarChart data={status} layout="vertical" margin={{ left: 40 }}>
                 <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" allowDecimals={false} /><YAxis type="category" dataKey="name" width={140} /><Tooltip />
-                <Bar dataKey="value" name="Architectures">{status.map((s, i) => <Cell key={s.name} fill={PIE[i % PIE.length]} />)}</Bar>
+                <Bar dataKey="value" name="Architectures" cursor="pointer" onClick={(d: unknown) => nav(`/architectures?status=${String((d as { payload?: { key?: string } }).payload?.key ?? '')}`)}>{status.map((s, i) => <Cell key={s.name} fill={PIE[i % PIE.length]} />)}</Bar>
               </BarChart>
             </ResponsiveContainer>
           </Section>
@@ -95,7 +105,7 @@ export default function DashboardPage() {
               <TableHead><TableRow><TableCell>Agent</TableCell><TableCell align="right">Runs</TableCell><TableCell align="right">Failed</TableCell><TableCell align="right">Avg ms</TableCell><TableCell align="right">Confidence</TableCell></TableRow></TableHead>
               <TableBody>
                 {data.agent_statistics.map((a) => (
-                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{Math.round(a.avg_confidence * 100)}%</TableCell></TableRow>
+                  <TableRow key={a.agent}><TableCell>{a.agent}</TableCell><TableCell align="right">{a.runs}</TableCell><TableCell align="right">{a.failed}</TableCell><TableCell align="right">{a.avg_ms}</TableCell><TableCell align="right">{a.avg_confidence != null ? `${a.avg_confidence != null ? `${Math.round(a.avg_confidence * 100)}%` : '–'}` : '–'}</TableCell></TableRow>
                 ))}
               </TableBody>
             </Table>

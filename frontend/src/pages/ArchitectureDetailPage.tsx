@@ -6,6 +6,16 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useArchitecture } from '../api/hooks';
 import { DemoChip, ErrorAlert, Loading, PageHeader, ScoreGauge, Section, StatusChip, fmtDate, humanize } from '../components/common';
+
+async function downloadDocument(architectureId: string, documentId: string, name: string) {
+  const { data } = await api.get<Blob>(`/architectures/${architectureId}/documents/${documentId}/content`, { responseType: 'blob' });
+  const url = URL.createObjectURL(data);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 import { useAuth } from '../store/auth';
 import { DocumentUpload } from './SubmitArchitecturePage';
 
@@ -38,9 +48,12 @@ export default function ArchitectureDetailPage() {
     <Box>
       <PageHeader title={a.name} subtitle={`${a.reference} · ${humanize(a.architecture_type)} · ${a.domain} · ${a.environment}`}
         actions={can('evaluation:run') && (
-          <Button variant="contained" size="large" startIcon={<PlayArrow />} disabled={!clean.length || starting || a.status === 'evaluating'} onClick={evaluate}>
-            {a.status === 'evaluating' ? 'Evaluating…' : 'Evaluate architecture'}
-          </Button>
+          <Stack spacing={0.5} sx={{ alignItems: 'flex-end' }}>
+            <Button variant="contained" size="large" startIcon={<PlayArrow />} disabled={!clean.length || starting || a.status === 'evaluating'} onClick={evaluate}>
+              {a.status === 'evaluating' ? 'Evaluating…' : 'Evaluate architecture'}
+            </Button>
+            {!clean.length && <Typography variant="caption" color="text.secondary">Upload a clean diagram to enable evaluation.</Typography>}
+          </Stack>
         )} />
       {a.is_demo && <Alert severity="warning" sx={{ mb: 2 }}>DEMO architecture: a fictional sample seeded for local runs.</Alert>}
       <ErrorAlert error={actionError} />
@@ -49,7 +62,7 @@ export default function ArchitectureDetailPage() {
           <Section title="Summary">
             <Stack alignItems="center" sx={{ mb: 2 }}><ScoreGauge score={a.latest_score} label="Latest score" /></Stack>
             <Stack direction="row" spacing={1} justifyContent="center" sx={{ mb: 2 }}><StatusChip status={a.status} />{a.is_demo && <DemoChip />}</Stack>
-            {[['Business owner', a.business_owner], ['Solution architect', a.solution_architect], ['Application', a.application], ['Template', a.template_name], ['Document version', a.document_version]].map(([k, v]) => (
+            {[['Business owner', a.business_owner], ['Solution architect', a.solution_architect], ['Application', a.application], ['Template', a.template_name ?? 'Auto-selected by architecture type'], ['Document version', a.document_version]].map(([k, v]) => (
               <Stack key={k} direction="row" justifyContent="space-between" sx={{ py: 0.5 }}><Typography variant="body2" color="text.secondary">{k}</Typography><Typography variant="body2">{v || '–'}</Typography></Stack>
             ))}
             <Typography variant="body2" sx={{ mt: 2 }}>{a.description}</Typography>
@@ -60,12 +73,13 @@ export default function ArchitectureDetailPage() {
           <Stack spacing={2}>
             <Section title="Diagrams and documents" action={<CloudUpload color="action" />}>
               <Table size="small" aria-label="Documents">
-                <TableHead><TableRow><TableCell>File</TableCell><TableCell>Format</TableCell><TableCell align="right">Size</TableCell><TableCell>Version</TableCell><TableCell>Malware scan</TableCell><TableCell>Uploaded</TableCell></TableRow></TableHead>
+                <TableHead><TableRow><TableCell>File</TableCell><TableCell>Format</TableCell><TableCell align="right">Size</TableCell><TableCell>Version</TableCell><TableCell>Malware scan</TableCell><TableCell>Uploaded</TableCell><TableCell /></TableRow></TableHead>
                 <TableBody>
                   {a.documents.map((d) => (
                     <TableRow key={d.id}>
                       <TableCell>{d.file_name}</TableCell><TableCell>{d.file_format}</TableCell><TableCell align="right">{(d.size_bytes / 1024).toFixed(1)} KB</TableCell>
                       <TableCell>{d.version}</TableCell><TableCell><StatusChip status={d.malware_scan_status} /></TableCell><TableCell>{fmtDate(d.uploaded_at)}</TableCell>
+                      <TableCell>{d.malware_scan_status === 'clean' && <Button size="small" onClick={() => downloadDocument(a.id, d.id, d.file_name)}>Download</Button>}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

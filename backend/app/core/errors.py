@@ -41,9 +41,32 @@ def _body(code: str, message: str, details: dict | list | None = None) -> dict:
     return {"error": {"code": code, "message": message, "details": details or {}, "correlation_id": correlation_id_var.get()}}
 
 
+async def _audit_denied(request: Request, exc: AppError) -> None:
+    from app.core.database import SessionLocal
+    from app.services.audit import audit
+
+    try:
+        async with SessionLocal() as db:
+            await audit(
+                db,
+                getattr(request.state, "actor", None) or "anonymous",
+                "auth.failed" if exc.status_code == 401 else "access.denied" if exc.status_code == 403 else "document.rejected",
+                "request",
+                None,
+                {"method": request.method, "path": request.url.path, "reason": exc.message},
+                ip=request.client.host if request.client else None,
+            )
+            await db.commit()
+    except Exception:
+        logger.exception("Could not audit denied request")
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
-    async def app_error_handler(_: Request, exc: AppError):
+    async def app_error_handler(request: Request, exc: AppError):
+        upload = request.method == "POST" and request.url.path.endswith("/documents") and "document_id" not in exc.details
+        if exc.status_code in (401, 403) or upload:
+            await _audit_denied(request, exc)
         return JSONResponse(status_code=exc.status_code, content=_body(exc.code, exc.message, exc.details))
 
     @app.exception_handler(RequestValidationError)

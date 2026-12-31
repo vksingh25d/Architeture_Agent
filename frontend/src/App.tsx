@@ -8,6 +8,7 @@ import { entraEnabled, msal } from './auth/msal';
 import { useAuth } from './store/auth';
 import { useUi } from './store/ui';
 import { makeTheme } from './theme';
+import NotFoundPage from './pages/NotFoundPage';
 import LoginPage from './pages/LoginPage';
 
 const DashboardPage = lazy(() => import('./pages/DashboardPage'));
@@ -63,7 +64,7 @@ export function AppRoutes() {
           <Route path="notifications" element={<NotificationsPage />} />
           <Route path="admin" element={<AdminPage />} />
           <Route path="help" element={<HelpPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>
     </Suspense>

@@ -8,10 +8,69 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import serializers as S
+from app.evaluation.scoring import OUTCOME_NAME
 from app.models.entities import Approval, EvaluationScore, EvidenceReference, Finding, Recommendation, Waiver
 from app.services.evaluation_service import get_or_404
 
 SEV = ["critical", "high", "medium", "low", "informational"]
+
+
+_ACRONYMS = {"nfr": "NFR", "devops": "DevOps", "devsecops": "DevSecOps", "iam": "IAM", "api": "API", "ai": "AI", "dr": "DR", "arb": "ARB", "sql": "SQL"}
+
+
+def _label(value) -> str:
+    if value in (None, ""):
+        return "–"
+    words = str(value).replace("_", " ").split()
+    out = " ".join(_ACRONYMS.get(w.lower(), w) for w in words)
+    return out[:1].upper() + out[1:]
+
+
+def _text(item) -> str:
+    if item in (None, ""):
+        return ""
+    if isinstance(item, dict):
+        if isinstance(item.get("elements"), list):
+            return ", ".join(str(e.get("name") or e.get("component_id")) for e in item["elements"] if isinstance(e, dict))
+        head = item.get("excerpt") or item.get("reference") or item.get("name") or item.get("id") or ""
+        loc = item.get("location")
+        return f"{head} ({_text(loc)})" if loc else str(head)
+    if isinstance(item, list | tuple):
+        return "; ".join(t for t in (_text(i) for i in item) if t)
+    return str(item)
+
+
+def _outcome(ev: dict) -> str:
+    name = OUTCOME_NAME.get(ev.get("outcome"), _label(ev.get("outcome")))
+    rec = (ev.get("scoring_explanation") or {}).get("outcome_label")
+    return f"{name} ({rec})" if rec else name
+
+
+def _meta_table(report: dict):
+    from reportlab.lib import colors
+    from reportlab.platypus import Table, TableStyle
+
+    a, ev = report["architecture"], report["evaluation"]
+    tpl = (report.get("traceability_manifest") or {}).get("template") or {}
+    rows = [
+        ["Reference", a["reference"], "Status", _label(a["status"])],
+        ["Domain", _label(a["domain"]), "Type", _label(a["type"])],
+        ["Environment", _label(a.get("environment")), "Template", f"{tpl.get('name')} v{tpl.get('version')}"[:40] if tpl else "–"],
+        ["Business owner", str(a.get("business_owner") or "–")[:40], "Solution architect", str(a.get("solution_architect") or "–")[:40]],
+        ["Evaluation", ev.get("reference") or "–", "Completed", str(ev.get("completed_at") or ev.get("created_date") or "–")[:16]],
+    ]
+    t = Table(rows, colWidths=[85, 170, 90, 170])
+    t.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTNAME", (2, 0), (2, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8),
+                ("GRID", (0, 0), (-1, -1), 0.3, colors.grey),
+            ]
+        )
+    )
+    return t
 
 
 async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
@@ -46,6 +105,17 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
         "gaps": [f for f in out_findings if f["evaluation_status"] in ("non_compliant", "partially_compliant")],
         "approvals": [S.approval(x) for x in approvals],
         "waivers": [S.waiver(w) for w in waivers],
+        "traceability_manifest": (ev.scoring_explanation or {}).get("manifest"),
+        "conflicts": (ev.scoring_explanation or {}).get("conflicts", []),
+        "open_blocking_findings": [
+            f["finding_ref"]
+            for f in out_findings
+            if f["is_mandatory"]
+            and f["severity"] == "critical"
+            and f["evaluation_status"] == "non_compliant"
+            and f["remediation_status"] not in ("waived", "resolved")
+        ],
+        "reviewed_findings": [f for f in out_findings if f["review_decision"]],
         "canonical_model": ev.canonical_model,
     }
 
@@ -57,14 +127,29 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 {% if r.demo_data %}<div class="demo">DEMO DATA – generated from fictional sample architectures with mock Azure adapters.</div>{% endif %}
 <h1>Architecture Evaluation Report</h1><p><b>{{ r.architecture.name }}</b> ({{ r.architecture.reference }}) · {{ r.architecture.type }} · {{ r.architecture.environment }}</p>
 <p>Overall score <span class="badge">{{ r.evaluation.overall_score }}</span> · Outcome <span class="badge">{{ r.evaluation.scoring_explanation.outcome_label if r.evaluation.scoring_explanation else '' }}</span>
-{% if r.evaluation.auto_approval_blocked %}<span class="badge critical">Automatic approval blocked</span>{% endif %}</p>
+{% if r.open_blocking_findings %}<span class="badge critical">Approval blocked</span>{% endif %}</p>
 <h2>Executive summary</h2><p>{{ r.executive_summary }}</p>
 <h2>Domain scores</h2><table><tr><th>Domain</th><th>Weight</th><th>Score</th><th>Status</th><th>Explanation</th></tr>
 {% for s in r.scores %}<tr><td>{{ s.domain }}</td><td>{{ (s.weight*100)|round(0) }}%</td><td>{{ s.score }}</td><td>{{ s.status }}</td><td>{{ s.explanation }}</td></tr>{% endfor %}</table>
 <h2>Compliance gaps</h2><table><tr><th>ID</th><th>Severity</th><th>Domain</th><th>Title</th><th>Status</th><th>Recommendation</th><th>Evidence</th></tr>
 {% for f in r.gaps %}<tr><td>{{ f.finding_ref }}</td><td class="{{ f.severity }}">{{ f.severity }}</td><td>{{ f.domain }}</td><td>{{ f.title }}<br><small>{{ f.description }}</small></td>
 <td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence|map(attribute='reference')|join(', ') }}</small></td></tr>{% endfor %}</table>
-<h2>Approvals</h2><ul>{% for a in r.approvals %}<li>{{ a.decision }} by {{ a.decided_by }} – {{ a.comments }}</li>{% else %}<li>No ARB decision yet.</li>{% endfor %}</ul>
+<h2>Traceability manifest</h2>{% set m = r.traceability_manifest %}{% if m %}
+<p>Evaluated on {{ m.evaluated_on }} · Template: {% if m.template %}{{ m.template.name }} ({{ m.template.code }}) v{{ m.template.version }}, effective {{ m.template.effective_from }}{% else %}{{ m.template_status }}{% endif %}</p>
+<table><tr><th>Standard</th><th>Name</th><th>Domain</th><th>Version applied</th><th>Effective</th><th>Status</th></tr>
+{% for s in m.standards %}<tr><td>{{ s.standard_id }}</td><td>{{ s.name or '' }}</td><td>{{ s.domain or '' }}</td><td>{{ s.version or '–' }}</td><td>{{ s.effective_date or '–' }}</td><td>{{ s.status }}</td></tr>{% endfor %}</table>
+{% else %}<p>No manifest recorded for this evaluation.</p>{% endif %}
+<h2>ARB governance</h2>
+<p>{% if r.open_blocking_findings %}<span class="critical">Approval blocked by open mandatory critical findings: {{ r.open_blocking_findings|join(', ') }}</span>{% else %}No open mandatory critical findings.{% endif %}</p>
+<h3>Decisions</h3><table><tr><th>Decision</th><th>By</th><th>Role</th><th>Date</th><th>Comments</th><th>Conditions</th></tr>
+{% for a in r.approvals %}<tr><td>{{ a.decision }}</td><td>{{ a.decided_by }}</td><td>{{ a.decided_by_role }}</td><td>{{ a.created_date }}</td><td>{{ a.comments }}</td><td>{{ (a.conditions or [])|join('; ') }}</td></tr>{% else %}<tr><td colspan="6">No ARB decision yet.</td></tr>{% endfor %}</table>
+<h3>Waivers</h3><table><tr><th>Finding</th><th>Status</th><th>Reason</th><th>Compensating controls</th><th>Owner</th><th>Expiry</th><th>Requested by</th><th>Decided by</th><th>Decision comment</th></tr>
+{% for w in r.waivers %}<tr><td>{{ w.finding_ref }} {{ w.finding_title or '' }}</td><td>{{ w.status }}</td><td>{{ w.reason }}</td><td>{{ w.compensating_controls }}</td><td>{{ w.owner }}</td><td>{{ w.expiry_date }}</td><td>{{ w.created_by }}</td><td>{{ w.approved_by or '' }}</td><td>{{ w.decision_comment or '' }}</td></tr>{% else %}<tr><td colspan="9">No waivers.</td></tr>{% endfor %}</table>
+<h3>Finding reviews</h3><table><tr><th>Finding</th><th>Decision</th><th>Severity</th><th>Status</th><th>Remediation</th><th>Owner</th><th>Comment</th></tr>
+{% for f in r.reviewed_findings %}<tr><td>{{ f.finding_ref }} {{ f.title }}</td><td>{{ f.review_decision }}</td><td>{{ f.severity }}</td><td>{{ f.evaluation_status }}</td><td>{{ f.remediation_status }}</td><td>{{ f.assigned_owner or '' }}</td><td>{{ f.architect_comment or '' }}</td></tr>{% else %}<tr><td colspan="7">No findings reviewed yet.</td></tr>{% endfor %}</table>
+<h2>Evidence</h2><table><tr><th>Finding</th><th>Evidence</th></tr>
+{% for f in r.findings %}{% for e in f.evidence %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
+{% if r.conflicts %}<h2>Agent conflicts</h2><ul>{% for c in r.conflicts %}<li>{{ c.standard_id }}: {{ c.agents|join(' vs ') }} ({{ c.statuses|join(' / ') }}) – {{ c.resolution }}</li>{% endfor %}</ul>{% endif %}
 </body></html>""")
 
 
@@ -87,8 +172,13 @@ def to_xlsx(report: dict) -> bytes:
         ("Architecture", report["architecture"]["name"]),
         ("Reference", report["architecture"]["reference"]),
         ("Overall score", report["evaluation"]["overall_score"]),
-        ("Outcome", report["evaluation"]["outcome"]),
-        ("Auto-approval blocked", report["evaluation"]["auto_approval_blocked"]),
+        ("Domain", _label(report["architecture"]["domain"])),
+        ("Type", _label(report["architecture"]["type"])),
+        ("Environment", _label(report["architecture"]["environment"])),
+        ("Business owner", report["architecture"]["business_owner"]),
+        ("Solution architect", report["architecture"]["solution_architect"]),
+        ("Outcome", _outcome(report["evaluation"])),
+        ("Open blocking findings", ", ".join(report.get("open_blocking_findings") or []) or "None"),
         ("Demo data", report["demo_data"]),
         ("Summary", report["executive_summary"]),
     ]
@@ -97,7 +187,18 @@ def to_xlsx(report: dict) -> bytes:
     ws2 = wb.create_sheet("Scores")
     ws2.append(["Domain", "Weight", "Score", "Weighted", "Status", "Controls", "Passed", "Explanation"])
     for s in report["scores"]:
-        ws2.append([s["domain"], s["weight"], s["score"], s["weighted_score"], s["status"], s["controls_evaluated"], s["controls_passed"], s["explanation"]])
+        ws2.append(
+            [
+                _label(s["domain"]),
+                s["weight"],
+                s["score"],
+                s["weighted_score"],
+                _label(s["status"]),
+                s["controls_evaluated"],
+                s["controls_passed"],
+                s["explanation"],
+            ]
+        )
     ws3 = wb.create_sheet("Findings")
     ws3.append(
         [
@@ -107,12 +208,15 @@ def to_xlsx(report: dict) -> bytes:
             "Agent",
             "Domain",
             "Title",
+            "Description",
             "Severity",
             "Status",
             "Method",
             "Mandatory",
             "Confidence",
             "Recommendation",
+            "Evidence",
+            "Diagram reference",
             "Owner",
             "Remediation",
         ]
@@ -126,12 +230,15 @@ def to_xlsx(report: dict) -> bytes:
                 f["agent_name"],
                 f["domain"],
                 f["title"],
-                f["severity"],
-                f["evaluation_status"],
+                f.get("description") or "",
+                _label(f["severity"]),
+                _label(f["evaluation_status"]),
                 f["evaluation_method"],
                 f["is_mandatory"],
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
+                _text(f.get("evidence")),
+                _text(f.get("diagram_reference")) or ", ".join(f.get("component_keys") or []),
                 f["assigned_owner"],
                 f["remediation_status"],
             ]
@@ -140,11 +247,58 @@ def to_xlsx(report: dict) -> bytes:
         for c in sheet[1]:
             c.font, c.fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="3F51B5")
     buf = io.BytesIO()
+    m = report.get("traceability_manifest") or {}
+    wsm = wb.create_sheet("Manifest")
+    tpl = m.get("template") or {}
+    wsm.append(["Evaluated on", m.get("evaluated_on")])
+    wsm.append(["Template", f"{tpl.get('name')} ({tpl.get('code')}) v{tpl.get('version')}" if tpl else m.get("template_status")])
+    wsm.append([])
+    wsm.append(["Standard", "Name", "Domain", "Version applied", "Effective", "Status"])
+    for st in m.get("standards", []):
+        wsm.append([st["standard_id"], st.get("name"), st.get("domain"), st.get("version"), st.get("effective_date"), st["status"]])
+    wsg = wb.create_sheet("Governance")
+    wsg.append(["Open blocking findings", ", ".join(report.get("open_blocking_findings", [])) or "None"])
+    wsg.append([])
+    wsg.append(["Decision", "By", "Role", "Date", "Comments", "Conditions"])
+    for a in report.get("approvals", []):
+        wsg.append([a["decision"], a["decided_by"], a.get("decided_by_role"), a.get("created_date"), a.get("comments"), "; ".join(a.get("conditions") or [])])
+    wsg.append([])
+    wsg.append(["Waiver finding", "Status", "Reason", "Compensating controls", "Owner", "Expiry", "Requested by", "Decided by", "Decision comment"])
+    for w in report.get("waivers", []):
+        wsg.append(
+            [
+                w.get("finding_ref"),
+                w["status"],
+                w["reason"],
+                w.get("compensating_controls"),
+                w.get("owner"),
+                str(w.get("expiry_date")),
+                w.get("created_by"),
+                w.get("approved_by"),
+                w.get("decision_comment"),
+            ]
+        )
+    wsg.append([])
+    wsg.append(["Reviewed finding", "Decision", "Severity", "Status", "Remediation", "Owner", "Comment"])
+    for f in report.get("reviewed_findings", []):
+        wsg.append(
+            [
+                f["finding_ref"],
+                f["review_decision"],
+                f["severity"],
+                f["evaluation_status"],
+                f["remediation_status"],
+                f.get("assigned_owner"),
+                f.get("architect_comment"),
+            ]
+        )
     wb.save(buf)
     return buf.getvalue()
 
 
 def to_pdf(report: dict) -> bytes:
+    from xml.sax.saxutils import escape
+
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import getSampleStyleSheet
@@ -159,13 +313,17 @@ def to_pdf(report: dict) -> bytes:
     story += [
         Paragraph("Architecture Evaluation Report", styles["Title"]),
         Paragraph(f"<b>{report['architecture']['name']}</b> ({report['architecture']['reference']})", styles["Normal"]),
-        Paragraph(f"Overall score: <b>{report['evaluation']['overall_score']}</b> – {report['evaluation']['outcome']}", styles["Normal"]),
+        _meta_table(report),
+        Spacer(1, 6),
+        Paragraph(f"Overall score: <b>{report['evaluation']['overall_score']}</b> · {escape(_outcome(report['evaluation']))}", styles["Normal"]),
         Spacer(1, 8),
         Paragraph("Executive summary", styles["Heading2"]),
         Paragraph(report["executive_summary"] or "-", styles["Normal"]),
         Paragraph("Domain scores", styles["Heading2"]),
     ]
-    t = Table([["Domain", "Weight", "Score", "Status"]] + [[s["domain"], f"{s['weight']:.0%}", s["score"], s["status"]] for s in report["scores"]])
+    t = Table(
+        [["Domain", "Weight", "Score", "Status"]] + [[_label(s["domain"]), f"{s['weight']:.0%}", s["score"], _label(s["status"])] for s in report["scores"]]
+    )
     t.setStyle(
         TableStyle(
             [
@@ -176,17 +334,23 @@ def to_pdf(report: dict) -> bytes:
         )
     )
     story += [t, Paragraph("Compliance gaps", styles["Heading2"])]
+    small = styles["BodyText"].clone("small", fontSize=7.5, leading=9)
     gaps = [
         [
-            Paragraph(f["finding_ref"].split("-")[-1], styles["Normal"]),
-            f["severity"],
-            Paragraph(f["title"], styles["Normal"]),
-            Paragraph("; ".join(r["text"] for r in f.get("recommendations", [])) or "-", styles["Normal"]),
+            Paragraph(escape(f["finding_ref"]), small),
+            Paragraph(_label(f["severity"]), small),
+            Paragraph(f"<b>{escape(f['title'])}</b><br/>{escape(f.get('description') or '')}", small),
+            Paragraph(
+                escape(_text(f.get("evidence")) or "–")
+                + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
+                small,
+            ),
+            Paragraph(escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-"), small),
         ]
         for f in report["gaps"]
     ]
     if gaps:
-        g = Table([["ID", "Severity", "Finding", "Recommendation"]] + gaps, colWidths=[50, 60, 180, 220])
+        g = Table([["ID", "Severity", "Finding", "Evidence and location", "Recommendation"]] + gaps, colWidths=[95, 50, 150, 110, 110], repeatRows=1)
         g.setStyle(
             TableStyle(
                 [
@@ -200,5 +364,44 @@ def to_pdf(report: dict) -> bytes:
         story.append(g)
     else:
         story.append(Paragraph("No compliance gaps.", styles["Normal"]))
+    m = report.get("traceability_manifest") or {}
+    tpl = m.get("template") or {}
+    story.append(Paragraph("Traceability manifest", styles["Heading2"]))
+    story.append(
+        Paragraph(
+            f"Evaluated on {m.get('evaluated_on', '–')}. Template: "
+            + (f"{tpl.get('name')} ({tpl.get('code')}) v{tpl.get('version')}" if tpl else str(m.get("template_status", "–"))),
+            styles["Normal"],
+        )
+    )
+    if m.get("standards"):
+        mt = Table(
+            [["Standard", "Version", "Effective", "Status"]]
+            + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", _label(st["status"])] for st in m["standards"]],
+            colWidths=[200, 80, 100, 135],
+            repeatRows=1,
+        )
+        mt.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.3, colors.grey), ("FONTSIZE", (0, 0), (-1, -1), 8)]))
+        story.append(mt)
+    story.append(Paragraph("ARB governance", styles["Heading2"]))
+    blockers = report.get("open_blocking_findings", [])
+    story.append(Paragraph(f"Open mandatory critical findings: {', '.join(blockers) if blockers else 'none'}", styles["Normal"]))
+    for a in report.get("approvals", []):
+        cond = f" Conditions: {'; '.join(a['conditions'])}." if a.get("conditions") else ""
+        story.append(
+            Paragraph(f"Decision: {_label(a['decision'])} by {a['decided_by']} ({a.get('created_date')}) – {a.get('comments')}.{cond}", styles["Normal"])
+        )
+    if not report.get("approvals"):
+        story.append(Paragraph("No ARB decision yet.", styles["Normal"]))
+    for w in report.get("waivers", []):
+        story.append(
+            Paragraph(
+                f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
+                f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})",
+                styles["Normal"],
+            )
+        )
+    if not report.get("waivers"):
+        story.append(Paragraph("No waivers requested.", styles["Normal"]))
     doc.build(story)
     return buf.getvalue()

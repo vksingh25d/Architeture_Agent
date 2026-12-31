@@ -24,7 +24,7 @@ const schema = z.object({
   architecture_type: z.enum(ARCH_TYPES as [string, ...string[]]),
   environment: z.enum(['dev', 'test', 'uat', 'prod']),
   template_id: z.string().optional(),
-  document_version: z.string().min(1).max(30),
+  document_version: z.string().regex(/^\d{1,3}\.\d{1,3}$/, 'Use a version like 1.0'),
 });
 type FormValues = z.infer<typeof schema>;
 
@@ -36,7 +36,7 @@ export function validateFile(f: File): string | null {
   return null;
 }
 
-export function DocumentUpload({ architectureId, onUploaded }: { architectureId: string; onUploaded?: () => void }) {
+export function DocumentUpload({ architectureId, onUploaded }: { architectureId: string; onUploaded?: (count: number) => void }) {
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState<{ ok: boolean; text: string }[]>([]);
   const [drag, setDrag] = useState(false);
@@ -56,9 +56,9 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
         out.push({ ok: false, text: `${f.name}: ${errorMessage(e)}` });
       }
     }
-    setMessages(out);
+    setMessages((m) => [...m, ...out]);
     setBusy(false);
-    onUploaded?.();
+    onUploaded?.(out.filter((m) => m.ok).length);
   }
   return (
     <Box>
@@ -81,6 +81,7 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
 export default function SubmitArchitecturePage() {
   const { data: templates } = useTemplates();
   const [created, setCreated] = useState<string | null>(null);
+  const [uploaded, setUploaded] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const nav = useNavigate();
   const { control, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
@@ -121,7 +122,7 @@ export default function SubmitArchitecturePage() {
               <Grid size={{ xs: 12, md: 4 }}>{field('technology_stack', 'Technology stack (comma separated)')}</Grid>
               <Grid size={{ xs: 12, md: 3 }}>{field('architecture_type', 'Architecture type *', { select: true, children: ARCH_TYPES.map((t) => <MenuItem key={t} value={t}>{humanize(t)}</MenuItem>) })}</Grid>
               <Grid size={{ xs: 12, md: 3 }}>{field('environment', 'Environment', { select: true, children: ['dev', 'test', 'uat', 'prod'].map((t) => <MenuItem key={t} value={t}>{t.toUpperCase()}</MenuItem>) })}</Grid>
-              <Grid size={{ xs: 12, md: 4 }}>{field('template_id', 'Architecture template', { select: true, children: [<MenuItem key="" value="">Auto-select by type</MenuItem>, ...(templates ?? []).map((t) => <MenuItem key={t.id} value={t.id}>{t.name} v{t.current_version}</MenuItem>)] })}</Grid>
+              <Grid size={{ xs: 12, md: 4 }}>{field('template_id', 'Architecture template', { select: true, children: [<MenuItem key="" value="">Auto-select by type</MenuItem>, ...(templates ?? []).map((t) => <MenuItem key={t.id} value={t.id} disabled={!t.current_version}>{t.current_version ? `${t.name} v${t.current_version}` : `${t.name} (no effective version)`}</MenuItem>)] })}</Grid>
               <Grid size={{ xs: 12, md: 2 }}>{field('document_version', 'Version')}</Grid>
             </Grid>
           </CardContent>
@@ -130,8 +131,12 @@ export default function SubmitArchitecturePage() {
       ) : (
         <Card>
           <CardContent>
-            <DocumentUpload architectureId={created} />
-            <Box sx={{ mt: 2, textAlign: 'right' }}><Button variant="contained" size="large" onClick={() => nav(`/architectures/${created}`)}>Continue to evaluation</Button></Box>
+            <DocumentUpload architectureId={created} onUploaded={(n) => setUploaded((u) => u + n)} />
+            <Stack direction="row" spacing={2} sx={{ mt: 2, justifyContent: 'flex-end', alignItems: 'center' }}>
+              {!uploaded && <Typography variant="body2" color="text.secondary">Upload at least one diagram to continue, or skip and add diagrams later.</Typography>}
+              {!uploaded && <Button onClick={() => nav(`/architectures/${created}`)}>Skip for now</Button>}
+              <Button variant="contained" size="large" disabled={!uploaded} onClick={() => nav(`/architectures/${created}`)}>Continue to evaluation</Button>
+            </Stack>
           </CardContent>
         </Card>
       )}

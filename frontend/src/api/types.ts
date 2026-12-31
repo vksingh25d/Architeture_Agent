@@ -20,13 +20,14 @@ export interface ScoringExplanation {
   lines?: string[]; risk_counts?: Record<string, number>; blocking_findings?: string[]; summary?: string; outcome_label?: string;
   [k: string]: unknown;
 }
+export interface Approval { architecture_name?: string | null; evaluation_reference?: string | null; id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_at?: string }
 export interface Evaluation {
   id: string; reference: string; architecture_id: string; architecture_name: string; architecture_type: string; status: string;
   stage: string; progress: number; attempt: number; started_at: string | null; completed_at: string | null; duration_seconds: number | null;
   overall_score: number | null; outcome: string | null; auto_approval_blocked: boolean; scoring_explanation: ScoringExplanation | null;
   supervisor_plan: Record<string, any> | null; error_message: string | null; total_input_tokens: number; total_output_tokens: number;
   estimated_cost_usd: number; is_demo: boolean; created_by: string; created_date: string;
-  canonical_model?: CanonicalModel | null; scores?: DomainScore[]; agent_executions?: AgentExecution[]; graph_stats?: Record<string, any> | null;
+  canonical_model?: CanonicalModel | null; scores?: DomainScore[]; agent_executions?: AgentExecution[]; approvals?: Approval[]; open_blocking_findings?: string[]; superseded_by?: string | null; superseded_by_id?: string | null; architecture_created_by?: string | null; graph_stats?: Record<string, any> | null;
 }
 export interface DomainScore {
   domain: string; weight: number; score: number; weighted_score: number; status: string; controls_evaluated: number;
@@ -47,18 +48,18 @@ export interface Finding {
   created_by: string; modified_by: string; modified_date: string; recommendations?: Recommendation[]; evidence?: Evidence[]; waivers?: Waiver[];
 }
 export interface Approval { id: string; evaluation_id: string; architecture_id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_by_role: string; created_date: string }
-export interface Waiver { id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
+export interface Waiver { finding_ref?: string | null; finding_title?: string | null; architecture_name?: string | null; evaluation_reference?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
 export interface TemplateVersion {
-  id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: string[];
-  required_metadata: string[]; required_components: string[]; expected_relationships: string[]; applicable_standards: string[];
+  id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: unknown[];
+  required_metadata: string[]; required_components: unknown[]; expected_relationships: unknown[]; applicable_standards: string[]; state?: 'current' | 'effective' | 'scheduled' | 'expired';
   validation_rules: string[]; scoring_weights: Record<string, number> | null;
 }
-export interface Template { id: string; code: string; name: string; architecture_type: string; description: string | null; current_version: string; is_active: boolean; versions: TemplateVersion[] }
-export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null }
+export interface Template { id: string; code: string; name: string; architecture_type: string; description: string | null; current_version: string | null; current_version_id?: string | null; is_active: boolean; versions: TemplateVersion[] }
+export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null; state?: string; created_by?: string | null }
 export interface Standard {
   id: string; standard_id: string; name: string; description: string | null; domain: string; classification: string; severity: string;
   applicability_conditions: string | null; validation_logic: string | null; effective_date: string; version: string; owner: string | null;
-  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string;
+  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string; current_content?: string;
 }
 export interface AuditEntry { id: string; timestamp: string; actor: string; action: string; entity_type: string; entity_id: string | null; correlation_id: string | null; details: Record<string, any> | null }
 export interface Agent { id: string; code: string; name: string; domain: string; description: string; weight: number; is_enabled: boolean; version: string; responsibilities: string[] }
@@ -84,7 +85,7 @@ export interface Dashboard {
   totals: Record<string, number | null>; architecture_status: Record<string, number>; evaluation_status: Record<string, number>;
   approval_status: Record<string, number>; risk_counts: Record<string, number>; domain_compliance: { domain: string; average_score: number }[];
   compliance_trend: { date: string; average_score: number; count: number }[]; by_business_domain: Record<string, number>;
-  agent_statistics: { agent: string; runs: number; failed: number; avg_ms: number; avg_confidence: number }[];
+  agent_statistics: { agent: string; runs: number; failed: number; avg_ms: number; avg_confidence: number | null }[]; business_domains?: string[];
   top_gaps: { title: string; count: number }[]; recent_evaluations: Evaluation[];
 }
 export interface Adapters { environment: string; auth_mode: string; adapters: Record<string, string> }

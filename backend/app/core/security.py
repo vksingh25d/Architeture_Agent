@@ -8,10 +8,13 @@ import time
 from dataclasses import dataclass, field
 
 import jwt
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import get_db
 from app.core.errors import AppError, ForbiddenError
 
 ROLES = [
@@ -131,13 +134,23 @@ def decode_token(token: str) -> Principal:
 async def get_principal(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
-    access_token: str | None = Header(default=None, include_in_schema=False),
+    db: AsyncSession = Depends(get_db),
 ) -> Principal:
-    token = credentials.credentials if credentials else request.query_params.get("access_token")
+    token = credentials.credentials if credentials else None
+    if token is None and request.url.path.endswith("/events"):
+        token = request.query_params.get("access_token")  # browsers' EventSource cannot send headers
     if not token:
         raise AuthError("Authentication required")
     principal = decode_token(token)
+    if principal.is_demo:
+        from app.models.entities import User
+
+        user = (await db.execute(select(User).where(User.id == principal.user_id, User.is_demo.is_(True)))).scalar_one_or_none()
+        if user is None or user.email != principal.email:
+            raise AuthError("Invalid or expired token")
+        principal = Principal(user_id=user.id, email=user.email, name=user.display_name, roles=[r.name for r in user.roles], is_demo=True)
     request.state.principal = principal
+    request.state.actor = principal.email
     return principal
 
 

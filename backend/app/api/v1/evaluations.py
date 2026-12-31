@@ -12,7 +12,7 @@ from app.core.database import SessionLocal, get_db
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security import Principal, require
 from app.evaluation import graph as graph_checks
-from app.models.entities import AgentExecution, Architecture, Evaluation, EvaluationScore, Finding
+from app.models.entities import AgentExecution, Approval, Architecture, Evaluation, EvaluationScore, Finding
 from app.orchestration.queue import get_queue
 from app.schemas.api import EvaluationStart
 from app.schemas.canonical import CanonicalArchitecture
@@ -59,12 +59,47 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
     ev = await svc.get_or_404(db, evaluation_id)
     scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == ev.id))).scalars().all()
     execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
+    approvals = (await db.execute(select(Approval).where(Approval.evaluation_id == ev.id).order_by(Approval.created_date))).scalars().all()
+    blockers = (
+        (
+            await db.execute(
+                select(Finding).where(
+                    Finding.evaluation_id == ev.id,
+                    Finding.is_mandatory.is_(True),
+                    Finding.severity == "critical",
+                    Finding.evaluation_status == "non_compliant",
+                    Finding.remediation_status.notin_(["waived", "resolved"]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest = (
+        (
+            await db.execute(
+                select(Evaluation)
+                .where(Evaluation.architecture_id == ev.architecture_id, Evaluation.status == "completed")
+                .order_by(Evaluation.completed_at.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+    superseded = (
+        latest is not None and latest.id != ev.id and ev.status == "completed" and ev.completed_at is not None and latest.completed_at > ev.completed_at
+    )
     graph_stats = graph_checks.stats(CanonicalArchitecture.model_validate(ev.canonical_model)) if ev.canonical_model else None
     return {
         **S.evaluation(ev, include_model=True),
         "scores": [S.score(s) for s in scores],
         "agent_executions": [S.execution(x) for x in execs],
         "graph_stats": graph_stats,
+        "approvals": [S.approval(x) for x in approvals],
+        "open_blocking_findings": [f.finding_ref for f in blockers],
+        "superseded_by": latest.reference if superseded else None,
+        "superseded_by_id": latest.id if superseded else None,
+        "architecture_created_by": ev.architecture.created_by,
     }
 
 
@@ -135,9 +170,28 @@ async def compare(a_id: str, b_id: str, db: AsyncSession = Depends(get_db), _: P
         fs = (await db.execute(select(Finding).where(Finding.evaluation_id == eid))).scalars().all()
         findings[key] = {(f.rule_id or f.title): f for f in fs}
         out[key] = {**S.evaluation(ev), "scores": [S.score(s) for s in scores], "component_count": len((ev.canonical_model or {}).get("components", []))}
-    gaps = lambda fs: {k for k, f in fs.items() if f.evaluation_status in ("non_compliant", "partially_compliant")}  # noqa: E731
-    out["resolved"] = sorted(gaps(findings["a"]) - gaps(findings["b"]))
-    out["new_gaps"] = sorted(gaps(findings["b"]) - gaps(findings["a"]))
-    out["persisting"] = sorted(gaps(findings["a"]) & gaps(findings["b"]))
+    open_gaps = lambda fs: {  # noqa: E731
+        k for k, f in fs.items() if f.evaluation_status in ("non_compliant", "partially_compliant") and f.remediation_status not in ("waived", "resolved")
+    }
+    waived = lambda fs: {k for k, f in fs.items() if f.remediation_status == "waived"}  # noqa: E731
+    all_gaps = lambda fs: open_gaps(fs) | waived(fs)  # noqa: E731
+    out["resolved"] = sorted(all_gaps(findings["a"]) - all_gaps(findings["b"]))
+    out["new_gaps"] = sorted(all_gaps(findings["b"]) - all_gaps(findings["a"]))
+    out["persisting"] = sorted(open_gaps(findings["a"]) & open_gaps(findings["b"]))
+    out["waived"] = {k: sorted(waived(findings[k])) for k in ("a", "b")}
+    out["governance"] = {}
+    for key, eid in (("a", a_id), ("b", b_id)):
+        appr = (await db.execute(select(Approval).where(Approval.evaluation_id == eid).order_by(Approval.created_date))).scalars().all()
+        fs = findings[key].values()
+        out["governance"][key] = {
+            "decisions": [S.approval(x) for x in appr],
+            "reviewed_findings": sum(1 for f in fs if f.review_decision),
+            "waived_findings": sum(1 for f in fs if f.remediation_status == "waived"),
+            "open_blocking_findings": sum(
+                1
+                for f in fs
+                if f.is_mandatory and f.severity == "critical" and f.evaluation_status == "non_compliant" and f.remediation_status not in ("waived", "resolved")
+            ),
+        }
     out["score_delta"] = round((out["b"]["overall_score"] or 0) - (out["a"]["overall_score"] or 0), 1)
     return out

@@ -1,4 +1,4 @@
-import { Alert, Box, Card, CardActions, CardContent, Grid, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography, Button } from '@mui/material';
+import { Alert, Box, Button, Card, CardActions, CardContent, Grid, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { useApprovals, usePendingReviews } from '../api/hooks';
 import { ErrorAlert, Loading, PageHeader, ScoreGauge, Section, StatusChip, fmtDate } from '../components/common';
@@ -23,7 +23,7 @@ export default function ReviewsPage() {
                   <Box>
                     <Typography variant="h6">{e.architecture_name}</Typography>
                     <Typography variant="body2" color="text.secondary">{e.reference}</Typography>
-                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}><StatusChip status={e.outcome} />{e.auto_approval_blocked && <StatusChip status="escalated" />}</Stack>
+                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}><StatusChip status={e.outcome} />{e.auto_approval_blocked && <StatusChip status="approval_blocked" />}</Stack>
                   </Box>
                 </Stack>
                 {e.auto_approval_blocked && <Alert severity="error" sx={{ mt: 2 }}>A mandatory critical control failed. It needs a waiver or a fix before approval.</Alert>}
@@ -35,11 +35,11 @@ export default function ReviewsPage() {
       </Grid>
       <Section title="Decision history">
         <Table size="small" aria-label="Decision history">
-          <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Decision</TableCell><TableCell>By</TableCell><TableCell>Comments</TableCell><TableCell>Conditions</TableCell></TableRow></TableHead>
+          <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Architecture</TableCell><TableCell>Decision</TableCell><TableCell>By</TableCell><TableCell>Comments</TableCell><TableCell>Conditions</TableCell></TableRow></TableHead>
           <TableBody>
             {approvals?.items.map((a) => (
               <TableRow key={a.id} hover onClick={() => nav(`/evaluations/${a.evaluation_id}`)} sx={{ cursor: 'pointer' }}>
-                <TableCell>{fmtDate(a.created_date)}</TableCell><TableCell><StatusChip status={a.decision} /></TableCell><TableCell>{a.decided_by}</TableCell>
+                <TableCell>{fmtDate(a.created_date)}</TableCell><TableCell>{a.architecture_name ?? '–'}<Typography variant="caption" display="block" color="text.secondary">{a.evaluation_reference}</Typography></TableCell><TableCell><StatusChip status={a.decision} /></TableCell><TableCell>{a.decided_by}</TableCell>
                 <TableCell>{a.comments}</TableCell><TableCell>{a.conditions.join('; ')}</TableCell>
               </TableRow>
             ))}

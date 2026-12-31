@@ -4,7 +4,7 @@ import asyncio
 import secrets
 from datetime import date
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.specialists import SPECIALISTS
@@ -12,7 +12,8 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
-from app.document_processing.extractor import extract_raw, merge, normalize
+from app.core.versioning import current_standard_version, effective_template_version
+from app.document_processing.extractor import extract_raw, flag_missing_connections, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
 from app.models.base import utcnow
@@ -21,12 +22,14 @@ from app.models.entities import (
     Architecture,
     ArchitectureComponent,
     ArchitectureConnection,
+    ArchitectureTemplate,
     Evaluation,
     EvaluationAgent,
     EvaluationScore,
     EvidenceReference,
     Finding,
     Recommendation,
+    Standard,
     TemplateVersion,
 )
 from app.orchestration.workflow import run_evaluation
@@ -36,6 +39,10 @@ from app.services.audit import audit, notify
 
 logger = get_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
+
+
+class EvaluationCancelled(Exception):
+    pass
 
 
 def new_reference(prefix: str) -> str:
@@ -57,8 +64,20 @@ async def create_evaluation(db: AsyncSession, architecture: Architecture, actor:
     if not [d for d in architecture.documents if not d.is_deleted and d.malware_scan_status == "clean"]:
         raise ConflictError("Upload at least one clean architecture document before evaluating")
     tv_id = None
-    if architecture.template:
-        tv = _effective_version(architecture.template.versions)
+    template = architecture.template
+    if template is None:
+        candidates = (
+            await db.execute(
+                select(ArchitectureTemplate).where(
+                    ArchitectureTemplate.architecture_type == architecture.architecture_type, ArchitectureTemplate.is_deleted.is_(False)
+                )
+            )
+        ).scalars()
+        template = next((t for t in candidates if _effective_version(t.versions)), None)
+        if template is not None:
+            architecture.template_id = template.id
+    if template is not None:
+        tv = _effective_version(template.versions)
         tv_id = tv.id if tv else None
     ev = Evaluation(
         reference=new_reference("EVAL"),
@@ -78,8 +97,7 @@ async def create_evaluation(db: AsyncSession, architecture: Architecture, actor:
 
 def _effective_version(versions: list[TemplateVersion], on: date | None = None) -> TemplateVersion | None:
     on = on or date.today()
-    valid = [v for v in versions if v.effective_from <= on and (v.effective_to is None or v.effective_to >= on)]
-    return sorted(valid, key=lambda v: v.effective_from)[-1] if valid else (versions[-1] if versions else None)
+    return effective_template_version(versions, on)
 
 
 async def extract_model(db: AsyncSession, architecture: Architecture) -> CanonicalArchitecture:
@@ -113,6 +131,12 @@ async def process_evaluation(evaluation_id: str) -> None:
         await db.commit()
         try:
             model = await extract_model(db, arch)
+            flag_missing_connections(model)
+            if not model.components:
+                raise ValueError(
+                    "No architecture components could be extracted from the uploaded documents, so the architecture cannot be scored. "
+                    "Upload a draw.io, Visio, SVG or PDF diagram with labelled shapes (image OCR is a mock in local mode)."
+                )
             ev.canonical_model = model.model_dump(mode="json")
             ev.stage, ev.progress = "extracted", 25
             for c in model.components:
@@ -182,9 +206,25 @@ async def process_evaluation(evaluation_id: str) -> None:
                     if agent_update:
                         await _record_agent(db, ev.id, agent_update)
                     await db.commit()
+                    await db.refresh(ev, attribute_names=["status"])
+                    if ev.status == "cancelled":
+                        raise EvaluationCancelled
 
-            state = await run_evaluation(model, arch.architecture_type, enabled, arch.applicable_standards, weights, context, progress)
+            tmpl_v = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+            scope = list(dict.fromkeys([*(arch.applicable_standards or []), *(tmpl_v.applicable_standards if tmpl_v else [])]))
+            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress)
+            await db.refresh(ev, attribute_names=["status"])
+            if ev.status == "cancelled":
+                raise EvaluationCancelled
             await _persist_results(db, ev, state)
+            done = await db.execute(
+                update(Evaluation)
+                .where(Evaluation.id == ev.id, Evaluation.status != "cancelled")
+                .values(status="completed")
+                .execution_options(synchronize_session=False)
+            )
+            if done.rowcount == 0:
+                raise EvaluationCancelled
             ev.status, ev.stage, ev.progress, ev.completed_at = "completed", "completed", 100, utcnow()
             ev.duration_seconds = round((ev.completed_at - _aware(ev.started_at)).total_seconds(), 2)
             arch.status = "pending_review"
@@ -199,6 +239,9 @@ async def process_evaluation(evaluation_id: str) -> None:
             )
             await db.commit()
             log_event(logger, "evaluation_completed", evaluation_id=ev.id, score=ev.overall_score, duration_s=ev.duration_seconds)
+        except EvaluationCancelled:
+            await db.rollback()
+            log_event(logger, "evaluation_cancelled", evaluation_id=evaluation_id)
         except Exception as exc:  # noqa: BLE001
             await db.rollback()
             ev = await db.get(Evaluation, evaluation_id)
@@ -235,7 +278,7 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
         ex.error_message = update["error"]
     result: AgentResult | None = update.get("result")
     if result:
-        ex.summary, ex.confidence = result.summary, result.confidence
+        ex.summary, ex.confidence = result.summary, (result.confidence if result.findings else None)
         ex.input_tokens, ex.output_tokens, ex.llm_provider = result.input_tokens, result.output_tokens, result.llm_provider
         ex.output = {
             "controls_evaluated": result.controls_evaluated,
@@ -243,6 +286,46 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
             "evidence_coverage": result.evidence_coverage,
             "findings": len(result.findings),
         }
+
+
+async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
+    """Exact template and standard versions this evaluation applied, for traceability."""
+    tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+    tmpl = await db.get(ArchitectureTemplate, tv.template_id) if tv else None
+    in_scope = list(state["plan"].standards_in_scope)
+    cited: dict[str, int] = {}
+    for r in state["results"]:
+        for f in r.findings:
+            if f.standard_id:
+                cited[f.standard_id] = cited.get(f.standard_id, 0) + 1
+    ids = list(dict.fromkeys(in_scope + sorted(cited)))
+    stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(ids)))).scalars()}
+    rows = []
+    for sid in ids:
+        s = stds.get(sid)
+        cur = current_standard_version(s.versions) if s else None
+        rows.append(
+            {
+                "standard_id": sid,
+                "name": s.name if s else None,
+                "domain": s.domain if s else None,
+                "version": cur.version if cur else None,
+                "effective_date": cur.effective_date.isoformat() if cur else None,
+                "in_scope": sid in in_scope,
+                "findings": cited.get(sid, 0),
+                "status": (
+                    ("assessed" if sid in in_scope else "cited (outside configured scope)")
+                    if sid in cited
+                    else ("in scope, not assessed by any automated control" if cur else ("no approved effective version" if s else "standard not found"))
+                ),
+            }
+        )
+    return {
+        "evaluated_on": date.today().isoformat(),
+        "template": {"code": tmpl.code, "name": tmpl.name, "version": tv.version, "effective_from": tv.effective_from.isoformat()} if tv and tmpl else None,
+        "template_status": "applied" if tv else "not assessed: no template version effective for this architecture type",
+        "standards": rows,
+    }
 
 
 async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> None:
@@ -295,7 +378,13 @@ async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> Non
         )
     ev.overall_score, ev.outcome, ev.auto_approval_blocked = card.overall, card.outcome, card.auto_approval_blocked
     ev.supervisor_plan = state["plan"].model_dump()
+    consolidator = (
+        (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id, AgentExecution.agent_code == "consolidator"))).scalars().first()
+    )
+    if consolidator is not None:
+        consolidator.input_tokens, consolidator.output_tokens = state["tokens"]["input"], state["tokens"]["output"]
     ev.scoring_explanation = {
+        "manifest": await _manifest(db, ev, state),
         "lines": card.explanation,
         "risk_counts": card.risk_counts,
         "blocking_findings": card.blocking_findings,
@@ -313,6 +402,15 @@ async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> Non
 async def cancel(db: AsyncSession, ev: Evaluation, actor: str) -> Evaluation:
     if ev.status in TERMINAL:
         raise ConflictError(f"Evaluation is already {ev.status}")
+    res = await db.execute(
+        update(Evaluation)
+        .where(Evaluation.id == ev.id, Evaluation.status.notin_(TERMINAL))
+        .values(status="cancelled", stage="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount == 0:
+        await db.rollback()
+        raise ConflictError("The evaluation finished before it could be cancelled")
     ev.status, ev.stage = "cancelled", "cancelled"
     ev.architecture.status = "submitted"
     await audit(db, actor, "evaluation.cancelled", "evaluation", ev.id)
@@ -321,6 +419,8 @@ async def cancel(db: AsyncSession, ev: Evaluation, actor: str) -> Evaluation:
 
 async def get_or_404(db: AsyncSession, evaluation_id: str) -> Evaluation:
     ev = await db.get(Evaluation, evaluation_id)
+    if ev is None:
+        ev = (await db.execute(select(Evaluation).where(Evaluation.reference == evaluation_id))).scalars().first()
     if ev is None:
         raise NotFoundError("Evaluation not found")
     return ev
