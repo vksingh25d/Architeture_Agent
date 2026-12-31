@@ -270,7 +270,7 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
         ex.error_message = update["error"]
     result: AgentResult | None = update.get("result")
     if result:
-        ex.summary, ex.confidence = result.summary, result.confidence
+        ex.summary, ex.confidence = result.summary, (result.confidence if result.findings else None)
         ex.input_tokens, ex.output_tokens, ex.llm_provider = result.input_tokens, result.output_tokens, result.llm_provider
         ex.output = {
             "controls_evaluated": result.controls_evaluated,
@@ -285,9 +285,15 @@ async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
     tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
     tmpl = await db.get(ArchitectureTemplate, tv.template_id) if tv else None
     in_scope = list(state["plan"].standards_in_scope)
-    stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(in_scope)))).scalars()}
+    cited: dict[str, int] = {}
+    for r in state["results"]:
+        for f in r.findings:
+            if f.standard_id:
+                cited[f.standard_id] = cited.get(f.standard_id, 0) + 1
+    ids = list(dict.fromkeys(in_scope + sorted(cited)))
+    stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(ids)))).scalars()}
     rows = []
-    for sid in in_scope:
+    for sid in ids:
         s = stds.get(sid)
         cur = current_standard_version(s.versions) if s else None
         rows.append(
@@ -297,7 +303,13 @@ async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
                 "domain": s.domain if s else None,
                 "version": cur.version if cur else None,
                 "effective_date": cur.effective_date.isoformat() if cur else None,
-                "status": "applied" if cur else ("no approved effective version" if s else "standard not found"),
+                "in_scope": sid in in_scope,
+                "findings": cited.get(sid, 0),
+                "status": (
+                    ("assessed" if sid in in_scope else "cited (outside configured scope)")
+                    if sid in cited
+                    else ("in scope, not assessed by any automated control" if cur else ("no approved effective version" if s else "standard not found"))
+                ),
             }
         )
     return {

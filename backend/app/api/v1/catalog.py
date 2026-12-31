@@ -101,7 +101,7 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
     if (await db.execute(select(Standard).where(Standard.standard_id == body.standard_id))).scalar_one_or_none():
         raise ConflictError("Standard ID already exists")
     if body.domain not in STANDARD_DOMAINS:
-        raise ValidationFailed(f"Unknown domain '{body.domain}'", {"allowed": list(STANDARD_DOMAINS)})
+        raise ValidationFailed(f"Unknown domain '{body.domain}'", details={"allowed": list(STANDARD_DOMAINS)})
     data = body.model_dump(exclude={"content"})
     s = Standard(description=body.content.split("\n")[0][:500], created_by=p.email, modified_by=p.email, **data)
     _no_self_approval(body.approval_status)
@@ -160,7 +160,7 @@ async def upload_standard_document(
     fname = file.filename or "upload"
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext not in SUPPORTED_FORMATS:
-        raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", {"allowed": list(SUPPORTED_FORMATS)})
+        raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
     scan_status, scan_message = await get_scanner().scan(data, fname)
     if scan_status == "infected":
         await audit(db, p.email, "standard.document_rejected", "standard", s.id, {"file_name": fname, "scan_message": scan_message})
@@ -202,6 +202,58 @@ async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncS
     if cur:
         s.version, s.effective_date, s.approval_status = cur.version, cur.effective_date, "approved"
     await audit(db, p.email, "standard.version_approved", "standard", s.id, {"version": v.version, "author": v.created_by})
+    await db.commit()
+    await db.refresh(s)
+    return S.standard(s)
+
+
+@router.post("/standards/{standard_pk}/versions/{version_id}/retire")
+async def retire_standard_version(standard_pk: str, version_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
+    s = await db.get(Standard, standard_pk)
+    v = await db.get(StandardVersion, version_id)
+    if s is None or v is None or v.standard_pk != s.id:
+        raise NotFoundError("Standard version not found")
+    if v.approval_status == "retired":
+        raise ConflictError(f"Version {v.version} is already retired")
+    v.approval_status, v.modified_by = "retired", p.email
+    get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content)
+    await db.flush()
+    await db.refresh(s, attribute_names=["versions"])
+    cur = current_standard_version(s.versions)
+    if cur:
+        s.version, s.effective_date, s.approval_status = cur.version, cur.effective_date, "approved"
+    elif all(x.approval_status == "retired" for x in s.versions):
+        s.approval_status = "retired"
+    await audit(db, p.email, "standard.version_retired", "standard", s.id, {"version": v.version})
+    await db.commit()
+    await db.refresh(s)
+    return S.standard(s)
+
+
+_EDITABLE = {
+    "name": None,
+    "owner": None,
+    "severity": {"critical", "high", "medium", "low", "informational"},
+    "classification": {"mandatory", "recommended", "optional"},
+}
+
+
+@router.patch("/standards/{standard_pk}")
+async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
+    s = await db.get(Standard, standard_pk)
+    if s is None:
+        raise NotFoundError("Standard not found")
+    for k, v in body.items():
+        if k not in _EDITABLE:
+            raise ValidationFailed(f"Field '{k}' cannot be edited", details={"editable": list(_EDITABLE)})
+        if _EDITABLE[k] and v not in _EDITABLE[k]:
+            raise ValidationFailed(f"Invalid {k} '{v}'", details={"allowed": sorted(_EDITABLE[k])})
+        if k == "name" and not (isinstance(v, str) and 3 <= len(v.strip()) <= 300):
+            raise ValidationFailed("Name must be 3 to 300 characters")
+    for k, v in body.items():
+        setattr(s, k, v.strip() if isinstance(v, str) else v)
+    s.modified_by = p.email
+    await audit(db, p.email, "standard.updated", "standard", s.id, body)
     await db.commit()
     await db.refresh(s)
     return S.standard(s)

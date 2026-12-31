@@ -136,3 +136,21 @@ def test_svg_arrows_become_connections():
     d = parse_svg(svg)
     names = {s.element_id: s.label for s in d.shapes}
     assert [(names[e.source], names[e.target], e.label) for e in d.edges] == [("Web App", "Orders API", "HTTPS")]
+
+
+@pytest.mark.asyncio
+async def test_standard_retire_edit_and_bad_domain(client):
+    admin = await _headers(client, "admin@demo.local")
+    sec = await _headers(client, "security.architect@demo.local")
+    body = {"standard_id": "QA-777", "name": "Retire me", "domain": "made_up_domain", "content": "x" * 40, "effective_date": "2026-01-01"}
+    r = await client.post("/api/v1/standards", json=body, headers=admin)
+    assert r.status_code == 422 and r.json()["error"]["details"]["allowed"]
+    body["domain"] = "security"
+    std = (await client.post("/api/v1/standards", json=body, headers=admin)).json()
+    vid = std["versions"][0]["id"]
+    assert (await client.post(f"/api/v1/standards/{std['id']}/versions/{vid}/approve", headers=sec)).status_code == 200
+    r = await client.post(f"/api/v1/standards/{std['id']}/versions/{vid}/retire", headers=sec)
+    assert r.status_code == 200 and r.json()["versions"][0]["approval_status"] == "retired"
+    r = await client.patch(f"/api/v1/standards/{std['id']}", json={"owner": "Platform team", "severity": "critical"}, headers=admin)
+    assert r.status_code == 200 and r.json()["severity"] == "critical"
+    assert (await client.patch(f"/api/v1/standards/{std['id']}", json={"domain": "x"}, headers=admin)).status_code == 422

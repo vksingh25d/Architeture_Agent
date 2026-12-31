@@ -2,6 +2,7 @@ import { Search } from '@mui/icons-material';
 import { Alert, Box, Card, CardContent, Chip, InputAdornment, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { useDeferredValue, useState } from 'react';
 import { useKnowledgeSearch } from '../api/hooks';
+import { STANDARD_DOMAINS } from './StandardsPage';
 import { ErrorAlert, Loading, PageHeader, humanize } from '../components/common';
 
 export default function KnowledgePage() {
@@ -16,7 +17,7 @@ export default function KnowledgePage() {
         <TextField fullWidth label="Ask the standards" value={q} onChange={(e) => setQ(e.target.value)}
           slotProps={{ input: { startAdornment: <InputAdornment position="start"><Search /></InputAdornment> } }} />
         <TextField select label="Domain" value={domain} onChange={(e) => setDomain(e.target.value)} sx={{ minWidth: 180 }}>
-          <MenuItem value="">All</MenuItem>{['security', 'cloud', 'integration', 'data', 'nfr', 'devops', 'cost', 'ai', 'regulatory'].map((d) => <MenuItem key={d} value={d}>{humanize(d)}</MenuItem>)}
+          <MenuItem value="">All</MenuItem>{STANDARD_DOMAINS.map((d) => <MenuItem key={d} value={d}>{humanize(d)}</MenuItem>)}
         </TextField>
       </Stack>
       {isFetching && <Loading />}

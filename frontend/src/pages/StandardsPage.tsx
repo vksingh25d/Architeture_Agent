@@ -21,9 +21,9 @@ export default function StandardsPage() {
   const [creating, setCreating] = useState(false);
   const qc = useQueryClient();
   const [approveError, setApproveError] = useState<unknown>(null);
-  async function approve(standardPk: string, versionId: string) {
+  async function approve(standardPk: string, versionId: string, action: 'approve' | 'retire' = 'approve') {
     try {
-      await api.post(`/standards/${standardPk}/versions/${versionId}/approve`);
+      await api.post(`/standards/${standardPk}/versions/${versionId}/${action}`);
       setApproveError(null);
       await qc.invalidateQueries();
     } catch (e) {
@@ -33,6 +33,7 @@ export default function StandardsPage() {
   const { data, isLoading, error } = useStandards(domain || undefined);
   const { data: detail } = useStandard(selected);
   const can = useAuth((s) => s.can);
+  const me = useAuth((s) => s.user?.email);
   return (
     <Box>
       <PageHeader title="Standards knowledge base" subtitle="Versioned enterprise standards. Approved, effective versions are indexed for RAG retrieval."
@@ -49,10 +50,10 @@ export default function StandardsPage() {
           <TableHead><TableRow><TableCell>ID</TableCell><TableCell>Name</TableCell><TableCell>Domain</TableCell><TableCell>Severity</TableCell><TableCell>Version</TableCell><TableCell>Effective</TableCell><TableCell>Status</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
             {data?.map((s) => (
-              <TableRow key={s.id} hover sx={{ cursor: 'pointer' }} onClick={() => setSelected(s.id)}>
+              <TableRow key={s.id} hover sx={{ cursor: 'pointer' }} onClick={() => { setSelected(s.id); setApproveError(null); }}>
                 <TableCell><Stack direction="row" spacing={1} alignItems="center"><code>{s.standard_id}</code>{s.is_demo && <DemoChip />}</Stack></TableCell>
                 <TableCell>{s.name}</TableCell><TableCell>{domainLabel(s.domain)}</TableCell><TableCell><SeverityChip severity={s.severity} /></TableCell>
-                <TableCell>v{s.version}{s.versions.filter((v) => v.state === 'scheduled').map((v) => <Chip key={v.id} size="small" color="info" sx={{ ml: 0.5 }} label={`v${v.version} from ${v.effective_date}`} />)}</TableCell><TableCell>{s.effective_date}</TableCell><TableCell><StatusChip status={s.approval_status} /></TableCell>
+                <TableCell>{s.versions.some((v) => v.state === 'current') ? `v${s.version}` : 'No effective version'}{s.versions.filter((v) => v.state === 'scheduled').map((v) => <Chip key={v.id} size="small" color="info" sx={{ ml: 0.5 }} label={`v${v.version} from ${v.effective_date}`} />)}</TableCell><TableCell>{s.effective_date}</TableCell><TableCell><StatusChip status={s.versions.some((v) => v.state === 'current') ? 'approved' : s.versions.some((v) => v.state === 'scheduled') ? 'scheduled' : s.approval_status} /></TableCell>
                 <TableCell onClick={(e) => e.stopPropagation()}>{can('standard:manage') && <Button size="small" startIcon={<UploadFile />} onClick={() => setUpload({ id: s.id, label: `${s.standard_id} · ${s.name}` })}>New version</Button>}</TableCell>
               </TableRow>
             ))}
@@ -71,11 +72,13 @@ export default function StandardsPage() {
             {detail.versions.map((v) => (
               <Stack key={v.id} direction="row" spacing={1} alignItems="center" sx={{ my: 0.5 }}>
                 <Chip size="small" color={VERSION_COLOR[v.state ?? v.approval_status] ?? 'default'} label={`v${v.version} · ${v.state ?? v.approval_status}`} />
-                {v.approval_status === 'draft' && can('standard:manage') && <Button size="small" onClick={() => approve(detail.id, v.id)}>Approve</Button>}
+                {v.approval_status === 'draft' && can('standard:manage') && v.created_by !== me && <Button size="small" onClick={() => approve(detail.id, v.id)}>Approve</Button>}
+                {v.approval_status === 'draft' && v.created_by === me && <Typography variant="caption" color="text.secondary">Your draft: a second standards manager approves it</Typography>}
+                {v.approval_status === 'approved' && can('standard:manage') && <Button size="small" color="warning" onClick={() => approve(detail.id, v.id, 'retire')}>Retire</Button>}
                 <Typography variant="body2">effective {v.effective_date} · {v.chunk_count} indexed chunks{v.source_file_name ? ` · ${v.source_file_name}` : ''}</Typography>
               </Stack>
             ))}
-            <Typography variant="subtitle2" sx={{ mt: 2 }}>Current content</Typography>
+            <Typography variant="subtitle2" sx={{ mt: 2 }}>{detail.versions.some((v) => v.state === 'current') ? 'Current content' : 'Latest version content (not yet effective)'}</Typography>
             {detail.current_content || detail.content
               ? <Box component="pre" sx={{ whiteSpace: 'pre-wrap', bgcolor: 'action.hover', p: 2, borderRadius: 2, fontSize: 13, maxHeight: 480, overflow: 'auto' }}>{detail.current_content || detail.content}</Box>
               : <Alert severity="info">No approved version is effective yet.</Alert>}

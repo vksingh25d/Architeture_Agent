@@ -128,6 +128,28 @@ function CreateTemplateDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+type Obj = Record<string, unknown>;
+const asObjs = (x: unknown): Obj[] => (Array.isArray(x) ? x.filter((i): i is Obj => !!i && typeof i === 'object') : []);
+const parseViews = (text: string) =>
+  lines(text).map((l) => {
+    const [name, ...kw] = l.split(',').map((p) => p.trim()).filter(Boolean);
+    return kw.length ? { name, keywords: kw.map((k) => k.toLowerCase()) } : { name };
+  });
+const parseComponents = (text: string, base: Obj[]) =>
+  lines(text).map((l) => {
+    const [type, ...rest] = l.split(':');
+    const t = type.trim().toLowerCase().replace(/\s+/g, '_');
+    return { ...base.find((c) => c.type === t), type: t, label: rest.join(':').trim() || type.trim() };
+  });
+const REL = /^(.+?)\s*->\s*(.+?)(?:\s*\[(.+)\])?$/;
+const parseRelationships = (text: string) =>
+  lines(text).flatMap((l) => {
+    const m = REL.exec(l);
+    return m ? [{ from: m[1].trim(), to: m[2].trim(), ...(m[3] ? { protocol: m[3].trim() } : {}) }] : [];
+  });
+const parseWeights = (text: string): Record<string, number> =>
+  Object.fromEntries(lines(text).map((l) => l.split('=').map((p) => p.trim())).filter(([k, v]) => k && v && !Number.isNaN(Number(v))).map(([k, v]) => [k, Number(v)]));
+
 function VersionDialog({ template, onClose }: { template: Template; onClose: () => void }) {
   const qc = useQueryClient();
   const base = template.versions.find((x) => x.id === template.current_version_id) ?? template.versions[template.versions.length - 1];
@@ -139,7 +161,15 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
     required_metadata: (base?.required_metadata ?? []).join('\n'),
     applicable_standards: (base?.applicable_standards ?? []).join('\n'),
     validation_rules: (base?.validation_rules ?? []).join('\n'),
+    mandatory_views: asObjs(base?.mandatory_views).map((v) => [String(v.name), ...(Array.isArray(v.keywords) ? v.keywords.map(String) : [])].join(', ')).join('\n'),
+    required_components: asObjs(base?.required_components).map((c) => `${String(c.type)}: ${String(c.label ?? c.type)}`).join('\n'),
+    expected_relationships: asObjs(base?.expected_relationships).map((r) => `${String(r.from)} -> ${String(r.to)}${r.protocol ? ` [${String(r.protocol)}]` : ''}`).join('\n'),
+    scoring_weights: Object.entries(base?.scoring_weights ?? {}).map(([k, w]) => `${k} = ${w}`).join('\n'),
   });
+  const badRel = lines(form.expected_relationships).length !== parseRelationships(form.expected_relationships).length;
+  const weights = parseWeights(form.scoring_weights);
+  const wsum = Object.values(weights).reduce((a, b) => a + b, 0);
+  const weightsOk = lines(form.scoring_weights).length === Object.keys(weights).length && (!Object.keys(weights).length || Math.abs(wsum - 1) < 0.011);
   const [error, setError] = useState<unknown>(null);
   const rangeOk = !form.effective_to || form.effective_to >= form.effective_from;
   async function submit() {
@@ -149,13 +179,13 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
         effective_from: form.effective_from,
         effective_to: form.effective_to || null,
         mandatory_sections: lines(form.mandatory_sections),
-        mandatory_views: base?.mandatory_views ?? [],
+        mandatory_views: parseViews(form.mandatory_views),
         required_metadata: lines(form.required_metadata),
-        required_components: base?.required_components ?? [],
-        expected_relationships: base?.expected_relationships ?? [],
+        required_components: parseComponents(form.required_components, asObjs(base?.required_components)),
+        expected_relationships: parseRelationships(form.expected_relationships),
         applicable_standards: lines(form.applicable_standards),
         validation_rules: lines(form.validation_rules),
-        scoring_weights: base?.scoring_weights ?? {},
+        scoring_weights: weights,
       });
       await qc.invalidateQueries({ queryKey: ['templates'] });
       onClose();
@@ -163,8 +193,8 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
       setError(e);
     }
   }
-  const field = (k: keyof typeof form, label: string) => (
-    <TextField label={label} multiline minRows={2} helperText="One per line" value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+  const field = (k: keyof typeof form, label: string, helper = 'One per line', error = false) => (
+    <TextField label={label} multiline minRows={2} helperText={helper} error={error} value={form[k]} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
   );
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="md">
@@ -182,10 +212,14 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
           {field('required_metadata', 'Required metadata')}
           {field('applicable_standards', 'Applicable standards (IDs, e.g. SEC-001)')}
           {field('validation_rules', 'Validation rules')}
-          <Typography variant="caption" color="text.secondary">Views, components, relationships and scoring weights are copied from the current version. An open-ended earlier version is closed the day before this one starts.</Typography>
+          {field('mandatory_views', 'Mandatory views', 'One per line: view name, then optional keywords, e.g. Network view, vnet, subnet')}
+          {field('required_components', 'Required components', 'One per line as type: label, e.g. identity: Identity provider')}
+          {field('expected_relationships', 'Expected relationships', badRel ? 'Use: from -> to [PROTOCOL]' : 'One per line, e.g. user -> gateway [HTTPS]', badRel)}
+          {field('scoring_weights', 'Scoring weights', weightsOk ? 'One per line as domain = weight; weights add up to 1' : `Use domain = number; weights add up to ${wsum.toFixed(2)}, not 1`, !weightsOk)}
+          <Typography variant="caption" color="text.secondary">Fields start from the current version. An open-ended earlier version is closed the day before this one starts.</Typography>
         </Stack>
       </DialogContent>
-      <DialogActions><Button onClick={onClose}>Cancel</Button><Button variant="contained" disabled={!/^\d+\.\d+$/.test(form.version) || !rangeOk} onClick={submit}>Add version</Button></DialogActions>
+      <DialogActions><Button onClick={onClose}>Cancel</Button><Button variant="contained" disabled={!/^\d+\.\d+$/.test(form.version) || !rangeOk || badRel || !weightsOk} onClick={submit}>Add version</Button></DialogActions>
     </Dialog>
   );
 }

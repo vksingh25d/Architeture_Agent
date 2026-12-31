@@ -122,7 +122,7 @@ export default function SubmitArchitecturePage() {
               <Grid size={{ xs: 12, md: 4 }}>{field('technology_stack', 'Technology stack (comma separated)')}</Grid>
               <Grid size={{ xs: 12, md: 3 }}>{field('architecture_type', 'Architecture type *', { select: true, children: ARCH_TYPES.map((t) => <MenuItem key={t} value={t}>{humanize(t)}</MenuItem>) })}</Grid>
               <Grid size={{ xs: 12, md: 3 }}>{field('environment', 'Environment', { select: true, children: ['dev', 'test', 'uat', 'prod'].map((t) => <MenuItem key={t} value={t}>{t.toUpperCase()}</MenuItem>) })}</Grid>
-              <Grid size={{ xs: 12, md: 4 }}>{field('template_id', 'Architecture template', { select: true, children: [<MenuItem key="" value="">Auto-select by type</MenuItem>, ...(templates ?? []).map((t) => <MenuItem key={t.id} value={t.id}>{t.name} v{t.current_version}</MenuItem>)] })}</Grid>
+              <Grid size={{ xs: 12, md: 4 }}>{field('template_id', 'Architecture template', { select: true, children: [<MenuItem key="" value="">Auto-select by type</MenuItem>, ...(templates ?? []).map((t) => <MenuItem key={t.id} value={t.id} disabled={!t.current_version}>{t.current_version ? `${t.name} v${t.current_version}` : `${t.name} (no effective version)`}</MenuItem>)] })}</Grid>
               <Grid size={{ xs: 12, md: 2 }}>{field('document_version', 'Version')}</Grid>
             </Grid>
           </CardContent>

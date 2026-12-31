@@ -55,7 +55,7 @@ export interface TemplateVersion {
   validation_rules: string[]; scoring_weights: Record<string, number> | null;
 }
 export interface Template { id: string; code: string; name: string; architecture_type: string; description: string | null; current_version: string | null; current_version_id?: string | null; is_active: boolean; versions: TemplateVersion[] }
-export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null; state?: string }
+export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null; state?: string; created_by?: string | null }
 export interface Standard {
   id: string; standard_id: string; name: string; description: string | null; domain: string; classification: string; severity: string;
   applicability_conditions: string | null; validation_logic: string | null; effective_date: string; version: string; owner: string | null;
