@@ -28,12 +28,21 @@ const schema = z.object({
 });
 type FormValues = z.infer<typeof schema>;
 
-export function validateFile(f: File): string | null {
+function fileProblem(f: File): string | null {
   const ext = '.' + (f.name.split('.').pop() ?? '').toLowerCase();
   if (!ACCEPT.includes(ext)) return `${f.name}: ${ext} files are not supported`;
   if (f.size > MAX_MB * 1024 * 1024) return `${f.name}: larger than ${MAX_MB} MB`;
   if (f.size === 0) return `${f.name}: file is empty`;
   return null;
+}
+
+/** Client-side check; the reference lets support match the message to the browser console entry. */
+export function validateFile(f: File): string | null {
+  const problem = fileProblem(f);
+  if (!problem) return null;
+  const ref = `C-${crypto.randomUUID().slice(0, 8)}`;
+  console.warn(`[upload ${ref}] ${problem}`);
+  return `${problem} (ref ${ref})`;
 }
 
 export function DocumentUpload({ architectureId, onUploaded }: { architectureId: string; onUploaded?: (count: number) => void }) {

@@ -12,6 +12,8 @@ export default function WaiversPage() {
   const [active, setActive] = useState<{ w: Waiver; decision: 'approved' | 'rejected' } | null>(null);
   const [comment, setComment] = useState('');
   const decide = useApiMutation<{ id: string; decision: string; comment: string }>('post', (b) => `/waivers/${b.id}/decision`, [['waivers']], ({ decision, comment }) => ({ decision, comment }));
+  const open = (w: Waiver, decision: 'approved' | 'rejected') => { setComment(''); decide.reset(); setActive({ w, decision }); };
+  const close = () => { setComment(''); decide.reset(); setActive(null); };
   return (
     <Box>
       <PageHeader title="Waivers and exceptions" subtitle="Time-bound acceptance of a known gap, with an owner and compensating controls"
@@ -32,24 +34,25 @@ export default function WaiversPage() {
                 <TableCell>
                   {w.status === 'requested' && can('waiver:approve') && (
                     <>
-                      <Button size="small" onClick={() => setActive({ w, decision: 'approved' })}>Approve</Button>
-                      <Button size="small" color="error" onClick={() => setActive({ w, decision: 'rejected' })}>Reject</Button>
+                      <Button size="small" onClick={() => open(w, 'approved')}>Approve</Button>
+                      <Button size="small" color="error" onClick={() => open(w, 'rejected')}>Reject</Button>
                     </>
                   )}
                 </TableCell>
               </TableRow>
             ))}
+            {data && !data.items.length && <TableRow><TableCell colSpan={8}><Typography variant="body2" color="text.secondary">No waivers{status ? ` with status ${status}` : ''}.</Typography></TableCell></TableRow>}
           </TableBody>
         </Table>
       </Card>
-      <Dialog open={!!active} onClose={() => setActive(null)} fullWidth>
+      <Dialog open={!!active} onClose={close} fullWidth>
         <DialogTitle>{active?.decision === 'approved' ? 'Approve waiver' : 'Reject waiver'}</DialogTitle>
         <DialogContent>
           <ErrorAlert error={decide.error} />
           <TextField autoFocus fullWidth multiline minRows={3} label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} sx={{ mt: 1 }} />
         </DialogContent>
         <DialogActions>
-          <Button onClick={() => setActive(null)}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button variant="contained" disabled={comment.length < 3} onClick={() => active && decide.mutate({ id: active.w.id, decision: active.decision, comment }, { onSuccess: () => { setActive(null); setComment(''); } })}>Confirm</Button>
         </DialogActions>
       </Dialog>
