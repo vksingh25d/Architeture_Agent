@@ -329,15 +329,12 @@ function Agents({ ev }: { ev: Evaluation }) {
 function Model({ ev }: { ev: Evaluation }) {
   const m = ev.canonical_model;
   const { data } = useFindings(ev.id, { page: 1, page_size: 100 });
-  const hot = (data?.items ?? [])
-    .filter((f) => ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (f.severity === 'critical' || f.is_mandatory || f.evaluation_method === 'graph'))
-    .flatMap((f) => f.component_keys);
   if (!m) return <Alert severity="info">No model extracted.</Alert>;
   return (
     <Grid container spacing={2}>
       <Grid size={12}>
         <Section title={`Canonical model · ${m.components.length} components · ${m.connections.length} connections · extraction confidence ${Math.round(m.extraction_confidence * 100)}%`}>
-          <ArchitectureGraph model={m} highlight={hot} />
+          <ArchitectureGraph model={m} findings={data?.items ?? []} />
         </Section>
       </Grid>
       <Grid size={{ xs: 12, lg: 8 }}>
