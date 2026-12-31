@@ -107,7 +107,7 @@ def score(s: EvaluationScore) -> dict:
         "controls_evaluated": s.controls_evaluated,
         "controls_passed": s.controls_passed,
         "evidence_coverage": s.evidence_coverage,
-        "agent_confidence": s.agent_confidence,
+        "agent_confidence": None if s.status == "not_assessed" else s.agent_confidence,
         "explanation": s.explanation,
     }
 

@@ -54,6 +54,8 @@ async def add_template_version(
         raise NotFoundError("Template not found")
     if any(v.version == body.version for v in t.versions):
         raise ConflictError("Version already exists; template versions are immutable")
+    if body.scoring_weights and any(not 0 <= w <= 1 for w in body.scoring_weights.values()):
+        raise ValidationFailed("Each scoring weight must be between 0 and 1", details={"weights": body.scoring_weights})
     if body.scoring_weights and abs(sum(body.scoring_weights.values()) - 1) > 0.01:
         raise ValidationFailed("Scoring weights must sum to 1.0")
     if body.effective_to and body.effective_to < body.effective_from:

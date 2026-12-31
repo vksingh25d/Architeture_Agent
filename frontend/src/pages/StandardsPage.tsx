@@ -5,6 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { useStandard, useStandards } from '../api/hooks';
 import { DemoChip, ErrorAlert, Loading, PageHeader, SeverityChip, StatusChip, humanize } from '../components/common';
+import type { Standard } from '../api/types';
 import { useAuth } from '../store/auth';
 
 export const STANDARD_DOMAINS = [
@@ -21,6 +22,7 @@ export default function StandardsPage() {
   const [creating, setCreating] = useState(false);
   const qc = useQueryClient();
   const [approveError, setApproveError] = useState<unknown>(null);
+  const [editing, setEditing] = useState(false);
   async function approve(standardPk: string, versionId: string, action: 'approve' | 'retire' = 'approve') {
     try {
       await api.post(`/standards/${standardPk}/versions/${versionId}/${action}`);
@@ -64,7 +66,11 @@ export default function StandardsPage() {
       <Drawer anchor="right" open={!!selected} onClose={() => setSelected(undefined)} PaperProps={{ sx: { width: { xs: '100%', md: 640 }, p: 3 } }}>
         {detail && (
           <Box>
-            <Typography variant="h5">{detail.standard_id} · {detail.name}</Typography>
+            <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+              <Typography variant="h5" sx={{ flex: 1 }}>{detail.standard_id} · {detail.name}</Typography>
+              {can('standard:manage') && <Button size="small" onClick={() => setEditing(true)}>Edit details</Button>}
+            </Stack>
+            {editing && <EditStandardDialog s={detail} onClose={() => setEditing(false)} />}
             <Stack direction="row" spacing={1} sx={{ my: 1 }}><SeverityChip severity={detail.severity} /><Chip size="small" label={detail.classification} /><Chip size="small" label={`Owner: ${detail.owner ?? '–'}`} /></Stack>
             <Typography variant="subtitle2" sx={{ mt: 2 }}>Versions</Typography>
             <ErrorAlert error={approveError} />
@@ -78,7 +84,7 @@ export default function StandardsPage() {
                 <Typography variant="body2">effective {v.effective_date} · {v.chunk_count} indexed chunks{v.source_file_name ? ` · ${v.source_file_name}` : ''}</Typography>
               </Stack>
             ))}
-            <Typography variant="subtitle2" sx={{ mt: 2 }}>{detail.versions.some((v) => v.state === 'current') ? 'Current content' : 'Latest version content (not yet effective)'}</Typography>
+            <Typography variant="subtitle2" sx={{ mt: 2 }}>{detail.versions.some((v) => v.state === 'current') ? 'Current content' : detail.versions.length > 0 && detail.versions.every((v) => v.approval_status === 'retired') ? 'Latest version content (retired)' : 'Latest version content (not yet effective)'}</Typography>
             {detail.current_content || detail.content
               ? <Box component="pre" sx={{ whiteSpace: 'pre-wrap', bgcolor: 'action.hover', p: 2, borderRadius: 2, fontSize: 13, maxHeight: 480, overflow: 'auto' }}>{detail.current_content || detail.content}</Box>
               : <Alert severity="info">No approved version is effective yet.</Alert>}
@@ -180,6 +186,43 @@ function CreateStandardDialog({ onClose }: { onClose: () => void }) {
         </Stack>
       </DialogContent>
       <DialogActions><Button onClick={onClose}>Cancel</Button><Button variant="contained" disabled={!valid} onClick={submit}>Create standard</Button></DialogActions>
+    </Dialog>
+  );
+}
+
+function EditStandardDialog({ s, onClose }: { s: Standard; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [form, setForm] = useState({ name: s.name, owner: s.owner ?? '', severity: s.severity, classification: s.classification });
+  const [error, setError] = useState<unknown>(null);
+  async function save() {
+    const before: Record<string, unknown> = { name: s.name, owner: s.owner ?? '', severity: s.severity, classification: s.classification };
+    const changes = Object.fromEntries(Object.entries(form).filter(([k, v]) => v !== before[k]));
+    try {
+      if (Object.keys(changes).length) await api.patch(`/standards/${s.id}`, changes);
+      qc.invalidateQueries();
+      onClose();
+    } catch (e) { setError(e); }
+  }
+  return (
+    <Dialog open onClose={onClose} fullWidth>
+      <DialogTitle>Edit {s.standard_id}</DialogTitle>
+      <DialogContent>
+        <ErrorAlert error={error} />
+        <Stack spacing={2} sx={{ mt: 1 }}>
+          <TextField label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <TextField label="Owner" value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })} />
+          <TextField select label="Severity" value={form.severity} onChange={(e) => setForm({ ...form, severity: e.target.value })}>
+            {['critical', 'high', 'medium', 'low', 'informational'].map((v) => <MenuItem key={v} value={v}>{humanize(v)}</MenuItem>)}
+          </TextField>
+          <TextField select label="Classification" value={form.classification} onChange={(e) => setForm({ ...form, classification: e.target.value })}>
+            {['mandatory', 'recommended', 'optional'].map((v) => <MenuItem key={v} value={v}>{humanize(v)}</MenuItem>)}
+          </TextField>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="contained" disabled={form.name.trim().length < 3} onClick={save}>Save</Button>
+      </DialogActions>
     </Dialog>
   );
 }

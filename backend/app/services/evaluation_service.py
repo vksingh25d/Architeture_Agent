@@ -1,6 +1,7 @@
 """Evaluation lifecycle: create (idempotent), extract, orchestrate agents, persist findings/scores, retry and cancel."""
 
 import asyncio
+import re
 import secrets
 from datetime import date
 
@@ -175,11 +176,14 @@ async def process_evaluation(evaluation_id: str) -> None:
             await db.commit()
 
             tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+            if tv and tv.scoring_weights:
+                weights = {k.lower(): float(v) for k, v in tv.scoring_weights.items() if k.lower() in DEFAULT_WEIGHTS} or weights
             context = {
                 "template_version": {
                     "version": tv.version,
                     "required_components": tv.required_components,
                     "mandatory_views": tv.mandatory_views,
+                    "expected_relationships": tv.expected_relationships,
                     "required_metadata": tv.required_metadata,
                 }
                 if tv
@@ -288,18 +292,27 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
         }
 
 
+_STD_REF = re.compile(r"^([A-Z]{2,6}-\d{2,4})\b")
+
+
 async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
     """Exact template and standard versions this evaluation applied, for traceability."""
     tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
     tmpl = await db.get(ArchitectureTemplate, tv.template_id) if tv else None
     in_scope = list(state["plan"].standards_in_scope)
     cited: dict[str, int] = {}
+    mentioned: set[str] = set()
     for r in state["results"]:
         for f in r.findings:
             if f.standard_id:
                 cited[f.standard_id] = cited.get(f.standard_id, 0) + 1
-    ids = list(dict.fromkeys(in_scope + sorted(cited)))
+            for e in getattr(f, "evidence", None) or []:
+                ref = e.get("reference") if isinstance(e, dict) else getattr(e, "reference", None)
+                if (m := _STD_REF.match(str(ref or ""))) and m.group(1) != f.standard_id:
+                    mentioned.add(m.group(1))
+    ids = list(dict.fromkeys(in_scope + sorted(cited) + sorted(mentioned)))
     stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(ids)))).scalars()}
+    ids = [i for i in ids if i in stds or i in cited or i in in_scope]
     rows = []
     for sid in ids:
         s = stds.get(sid)
@@ -320,6 +333,9 @@ async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
                 ),
             }
         )
+    for row in rows:
+        if row["standard_id"] in mentioned and row["standard_id"] not in cited:
+            row["status"] = "cited in finding evidence"
     return {
         "evaluated_on": date.today().isoformat(),
         "template": {"code": tmpl.code, "name": tmpl.name, "version": tv.version, "effective_from": tv.effective_from.isoformat()} if tv and tmpl else None,

@@ -53,6 +53,31 @@ class TemplateComplianceAgent(SpecialistAgent):
                     confidence=0.7,
                 )
             )
+        names = {c.id: f"{c.name} {c.type}".lower() for c in model.components}
+        for i, rel in enumerate(tv.get("expected_relationships", []), start=1):
+            src, dst = str(rel.get("from", "")).lower(), str(rel.get("to", "")).lower()
+            proto = str(rel.get("protocol") or "").lower()
+            hits = [c for c in model.connections if src in names.get(c.source, "") and dst in names.get(c.target, "")]
+            ok = bool(hits) and (not proto or any(proto in f"{c.protocol or ''} {c.label or ''}".lower() for c in hits))
+            label = f"{rel.get('from')} -> {rel.get('to')}" + (f" [{rel['protocol']}]" if rel.get("protocol") else "")
+            findings.append(
+                AgentFinding(
+                    finding_id=f"TPL-R{i:02d}",
+                    standard_id="EA-001",
+                    rule_id=f"TPL-REL-{i:02d}",
+                    domain="template",
+                    title=f"Expected relationship: {label}",
+                    description="Relationship shown in the diagram." if ok else f"The template expects {label}, which the diagram does not show.",
+                    severity=rel.get("severity", "medium"),
+                    status="compliant" if ok else "non_compliant",
+                    method="template",
+                    is_mandatory=False,
+                    component_ids=sorted({x for c in hits for x in (c.source, c.target)}),
+                    evidence=[Evidence(type="rule", reference=f"Template {tv.get('version', '?')}", excerpt=label)],
+                    recommendation="" if ok else f"Show the {label} flow, or explain why it is not needed.",
+                    confidence=0.8,
+                )
+            )
         for i, field in enumerate(tv.get("required_metadata", []), start=1):
             ok = bool(meta.get(field))
             findings.append(

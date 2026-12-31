@@ -131,7 +131,7 @@ function CreateTemplateDialog({ onClose }: { onClose: () => void }) {
 type Obj = Record<string, unknown>;
 const asObjs = (x: unknown): Obj[] => (Array.isArray(x) ? x.filter((i): i is Obj => !!i && typeof i === 'object') : []);
 const parseViews = (text: string) =>
-  lines(text).map((l) => {
+  text.split('\n').map((x) => x.trim()).filter(Boolean).map((l) => {
     const [name, ...kw] = l.split(',').map((p) => p.trim()).filter(Boolean);
     return kw.length ? { name, keywords: kw.map((k) => k.toLowerCase()) } : { name };
   });
