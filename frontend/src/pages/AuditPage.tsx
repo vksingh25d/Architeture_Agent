@@ -1,5 +1,6 @@
 import { Box, Button, Card, Stack, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, TextField, Typography } from '@mui/material';
 import { useState } from 'react';
+import { api } from '../api/client';
 import { useAudit } from '../api/hooks';
 import { ErrorAlert, Loading, PageHeader, fmtDate } from '../components/common';
 import { formatItem } from '../utils/format';
@@ -9,8 +10,14 @@ export default function AuditPage() {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
   const { data, isLoading, error } = useAudit({ page: page + 1, page_size: 25, actor, action });
-  function exportCsv() {
-    const rows = [['time', 'actor', 'action', 'entity_type', 'entity_id', 'correlation_id', 'details'], ...(data?.items ?? []).map((a) => [a.timestamp, a.actor, a.action, a.entity_type, (a as { entity_id?: string | null }).entity_id ?? '', a.correlation_id ?? '', a.details ? JSON.stringify(a.details) : ''])];
+  async function exportCsv() {
+    const all: NonNullable<typeof data>['items'] = [];
+    for (let pg = 1; pg <= 200; pg++) {
+      const { data: res } = await api.get('/audit-logs', { params: { page: pg, page_size: 100, actor: actor || undefined, action: action || undefined } });
+      all.push(...res.items);
+      if (res.items.length < 100 || all.length >= (res.total ?? Infinity)) break;
+    }
+    const rows = [['time', 'actor', 'action', 'entity_type', 'entity_id', 'correlation_id', 'details'], ...all.map((a) => [a.timestamp, a.actor, a.action, a.entity_type, (a as { entity_id?: string | null }).entity_id ?? '', a.correlation_id ?? '', a.details ? JSON.stringify(a.details) : ''])];
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));

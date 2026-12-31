@@ -108,6 +108,8 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
     approvals = (await db.execute(select(Approval).where(Approval.evaluation_id == ev.id))).scalars().all()
     waivers = (await db.execute(select(Waiver).where(Waiver.evaluation_id == ev.id))).scalars().all()
     a = ev.architecture
+    decided = sorted(approvals, key=lambda x: x.created_date)
+    run_status = decided[-1].decision if decided else ("pending_review" if ev.status == "completed" else ev.status)
     return {
         "report_type": "Architecture Evaluation Report",
         "demo_data": ev.is_demo,
@@ -119,7 +121,8 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
             "environment": a.environment,
             "business_owner": a.business_owner,
             "solution_architect": a.solution_architect,
-            "status": a.status,
+            "status": run_status,
+            "latest_status": a.status,
         },
         "evaluation": S.evaluation(ev),
         "executive_summary": (ev.scoring_explanation or {}).get("summary", ""),

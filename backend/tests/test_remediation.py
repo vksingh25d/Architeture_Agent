@@ -189,3 +189,19 @@ async def test_html_standard_with_script_is_rejected(client):
         headers=h,
     )
     assert r.status_code in (400, 422) and "scripts" in r.text
+
+
+async def test_arb_queue_and_run_report_reflect_current_blockers(client):
+    reviewer = await login(client, "arb.reviewer@demo.local")
+    queue = (await client.get("/api/v1/reviews/pending", headers=reviewer)).json()
+    for e in queue:
+        findings = (await client.get(f"/api/v1/evaluations/{e['id']}/findings", headers=reviewer, params={"page_size": 200})).json()["items"]
+        open_blockers = [
+            f
+            for f in findings
+            if f["is_mandatory"]
+            and f["severity"] == "critical"
+            and f["evaluation_status"] == "non_compliant"
+            and f["remediation_status"] not in ("waived", "resolved")
+        ]
+        assert e["auto_approval_blocked"] == bool(open_blockers)

@@ -222,6 +222,11 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         modified_by=p.email,
     )
     db.add(appr)
+    if body.decision not in ("deferred", "escalated"):
+        pending = (await db.execute(select(Waiver).where(Waiver.evaluation_id == ev.id, Waiver.status == "requested"))).scalars().all()
+        for w in pending:
+            w.status, w.modified_by = "closed", p.email
+            w.decision_comment = f"Closed without a decision: {ev.reference} received a final ARB decision ({body.decision.replace('_', ' ')})"
     ev.architecture.status = {
         "approved": "approved",
         "approved_with_conditions": "approved_with_conditions",
@@ -243,7 +248,7 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         ev.architecture.solution_architect or ev.created_by,
         f"ARB decision: {body.decision.replace('_', ' ')}",
         f"{ev.architecture.name}: {body.comments}" + (f" Conditions: {'; '.join(body.conditions)}" if body.conditions else ""),
-        f"/architectures/{ev.architecture_id}",
+        f"/evaluations/{ev.id}",
     )
     await db.commit()
     return S.approval(appr)
@@ -260,7 +265,23 @@ async def pending_reviews(db: AsyncSession = Depends(get_db), _: Principal = Dep
     latest: dict[str, Evaluation] = {}
     for e in evs:
         latest.setdefault(e.architecture_id, e)
-    return [S.evaluation(e) for e in latest.values() if e.architecture.status in ("pending_review", "escalated", "deferred")]
+    queue = [e for e in latest.values() if e.architecture.status in ("pending_review", "escalated", "deferred")]
+    blocked = set(
+        (
+            await db.execute(
+                select(Finding.evaluation_id).where(
+                    Finding.evaluation_id.in_([e.id for e in queue]),
+                    Finding.is_mandatory.is_(True),
+                    Finding.severity == "critical",
+                    Finding.evaluation_status == "non_compliant",
+                    Finding.remediation_status.notin_(["waived", "resolved"]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [{**S.evaluation(e), "auto_approval_blocked": e.id in blocked} for e in queue]
 
 
 @router.post("/waivers", status_code=201)

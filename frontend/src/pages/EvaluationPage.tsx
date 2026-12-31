@@ -65,7 +65,7 @@ export default function EvaluationPage() {
               <Stack direction="row" spacing={1} sx={{ mb: 1 }}><StatusChip status={ev.outcome} /><StatusChip status={ev.status} /></Stack>
               <Typography>{ev.scoring_explanation?.summary}</Typography>
               {(ev.open_blocking_findings?.length ?? 0) > 0 && (
-                <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.scoring_explanation?.blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
+                <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.open_blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
               )}
             </Box>
             <Stack spacing={0.5} sx={{ minWidth: 200 }}>

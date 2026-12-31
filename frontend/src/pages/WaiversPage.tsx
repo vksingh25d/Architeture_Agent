@@ -48,6 +48,11 @@ export default function WaiversPage() {
       <Dialog open={!!active} onClose={close} fullWidth>
         <DialogTitle>{active?.decision === 'approved' ? 'Approve waiver' : 'Reject waiver'}</DialogTitle>
         <DialogContent>
+          {active && (
+            <Typography sx={{ mb: 1 }}>
+              <code>{active.w.finding_ref}</code> {active.w.finding_title} · {active.w.architecture_name ?? 'Architecture'} · evaluation {active.w.evaluation_reference ?? active.w.evaluation_id} · owner {active.w.owner}, expires {active.w.expiry_date}
+            </Typography>
+          )}
           <ErrorAlert error={decide.error} />
           <TextField autoFocus fullWidth multiline minRows={3} label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} sx={{ mt: 1 }} />
         </DialogContent>
