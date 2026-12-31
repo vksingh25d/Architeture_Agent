@@ -345,7 +345,12 @@ def to_pdf(report: dict) -> bytes:
                 + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
                 small,
             ),
-            Paragraph(escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-"), small),
+            Paragraph(
+                escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-")
+                + f"<br/><i>Owner: {escape(f.get('assigned_owner') or 'unassigned')} · {escape(_label(f.get('remediation_status') or 'open'))}</i>"
+                + (f"<br/>Architect: {escape(f['architect_comment'])}" if f.get("architect_comment") else ""),
+                small,
+            ),
         ]
         for f in report["gaps"]
     ]
@@ -396,12 +401,27 @@ def to_pdf(report: dict) -> bytes:
     for w in report.get("waivers", []):
         story.append(
             Paragraph(
-                f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
-                f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})",
+                escape(
+                    f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']}. Owner {w.get('owner') or '–'}, expires {w.get('expiry_date') or '–'}; "
+                    f"compensating controls: {w.get('compensating_controls') or 'none'} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
+                    f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})"
+                ),
                 styles["Normal"],
             )
         )
     if not report.get("waivers"):
         story.append(Paragraph("No waivers requested.", styles["Normal"]))
+    if report.get("reviewed_findings"):
+        story.append(Paragraph("Human reviews", styles["Heading2"]))
+        for f in report["reviewed_findings"]:
+            story.append(
+                Paragraph(
+                    escape(
+                        f"{f['finding_ref']} {f['title']}: {_label(f['review_decision'])}, {_label(f.get('remediation_status') or 'open')}"
+                        + (f" – {f['architect_comment']}" if f.get("architect_comment") else "")
+                    ),
+                    styles["Normal"],
+                )
+            )
     doc.build(story)
     return buf.getvalue()
