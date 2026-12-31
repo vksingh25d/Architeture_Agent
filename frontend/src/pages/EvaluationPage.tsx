@@ -131,8 +131,8 @@ function Overview({ ev }: { ev: Evaluation }) {
             <TableHead><TableRow><TableCell>Domain</TableCell><TableCell align="right">Weight</TableCell><TableCell align="right">Score</TableCell><TableCell align="right">Weighted</TableCell><TableCell align="right">Passed</TableCell><TableCell>Status</TableCell><TableCell>Explanation</TableCell></TableRow></TableHead>
             <TableBody>
               {scores.map((s) => (
-                <TableRow key={s.domain}><TableCell>{s.label}</TableCell><TableCell align="right">{Math.round(s.weight * 100)}%</TableCell><TableCell align="right">{s.score}</TableCell>
-                  <TableCell align="right">{s.weighted_score.toFixed(1)}</TableCell><TableCell align="right">{s.controls_passed}/{s.controls_evaluated}</TableCell><TableCell><StatusChip status={s.status} /></TableCell><TableCell>{s.explanation}</TableCell></TableRow>
+                <TableRow key={s.domain}><TableCell>{s.label}</TableCell><TableCell align="right">{Math.round(s.weight * 100)}%</TableCell><TableCell align="right">{s.status === 'not_assessed' ? '–' : s.score}</TableCell>
+                  <TableCell align="right">{s.status === 'not_assessed' ? '–' : s.weighted_score.toFixed(1)}</TableCell><TableCell align="right">{s.status === 'not_assessed' ? '–' : `${s.controls_passed}/${s.controls_evaluated}`}</TableCell><TableCell><StatusChip status={s.status} /></TableCell><TableCell>{s.explanation}</TableCell></TableRow>
               ))}
             </TableBody>
           </Table>

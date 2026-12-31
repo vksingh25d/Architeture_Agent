@@ -30,7 +30,7 @@ export default function EvaluationsPage() {
       <Card>
         <TableContainer>
           <Table aria-label="Evaluations">
-            <TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Architecture</TableCell><TableCell>Status</TableCell><TableCell align="right">Score</TableCell><TableCell>Outcome</TableCell><TableCell>Started</TableCell><TableCell align="right">Duration</TableCell></TableRow></TableHead>
+            <TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Architecture</TableCell><TableCell>Status</TableCell><TableCell align="right">Overall score</TableCell><TableCell>Outcome</TableCell><TableCell>Started</TableCell><TableCell align="right">Duration</TableCell></TableRow></TableHead>
             <TableBody>
               {data?.items.map((e) => (
                 <TableRow key={e.id} hover onClick={() => nav(`/evaluations/${e.id}`)} sx={{ cursor: 'pointer' }}>
