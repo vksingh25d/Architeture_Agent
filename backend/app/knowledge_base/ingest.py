@@ -65,6 +65,17 @@ def _pdf(data: bytes) -> str:
     return "\n\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
 
 
+def _html(data: bytes) -> str:
+    """Lexbor reads a 20 MB page in about a second where BeautifulSoup took minutes; UTF-8 is tried before slower charset detection."""
+    from bs4 import UnicodeDammit
+    from selectolax.lexbor import LexborHTMLParser
+
+    tree = LexborHTMLParser(UnicodeDammit(data, known_definite_encodings=["utf-8"], is_html=True).unicode_markup or "")
+    for node in tree.css("script, style, template"):
+        node.decompose()
+    return tree.root.text(separator="\n\n") if tree.root else ""
+
+
 def extract_text(file_name: str, data: bytes) -> tuple[str, str]:
     ext = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
     if ext not in SUPPORTED_FORMATS:
@@ -79,9 +90,7 @@ def extract_text(file_name: str, data: bytes) -> tuple[str, str]:
         if ext == "xlsx":
             return "xlsx", _xlsx(data)
         if ext in ("html", "htm"):
-            from bs4 import BeautifulSoup
-
-            return "html", BeautifulSoup(data, "html.parser").get_text("\n\n")
+            return "html", _html(data)
         return ext, data.decode("utf-8", "replace")
     except Exception as e:  # noqa: BLE001 - any parser failure means the file is unreadable
         raise UnreadableDocument(f"The .{ext} file could not be read; it may be corrupt or password-protected.") from e

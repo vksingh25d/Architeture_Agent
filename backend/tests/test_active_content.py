@@ -61,8 +61,10 @@ def test_clean_html_up_to_the_size_limit_is_checked_quickly():
 
 async def test_clean_3mb_html_uploads(client):
     admin, pk = await _standard(client)
+    start = time.monotonic()
     r = await _upload(client, admin, pk, "6.3", "catalogue.html", _clean_html(3))
     assert r.status_code == 201, r.text[:200]
+    assert time.monotonic() - start < 10
 
 
 async def test_unfinished_check_is_refused_as_too_complex(client, monkeypatch):

@@ -4,6 +4,7 @@ Local: in-memory BM25 + hashed bag-of-words vectors (MOCK embeddings) with recip
 Azure: Azure AI Search hybrid query with semantic ranker and OData filters on the same metadata fields."""
 
 import asyncio
+import functools
 import hashlib
 import math
 import re
@@ -21,26 +22,55 @@ def tokenize(text: str) -> list[str]:
     return _WORD.findall(text.lower())
 
 
+PACK_PARAGRAPHS_ABOVE = 200
+
+
 def chunk_text(text: str, max_words: int = 120, overlap: int = 20) -> list[str]:
+    """One chunk per paragraph, long paragraphs split with overlap. A long document's short paragraphs are packed together up to max_words,
+    so a large upload yields thousands of chunks instead of one per heading or table cell."""
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    pack = len(paragraphs) > PACK_PARAGRAPHS_ABOVE
     chunks: list[str] = []
+    packed: list[str] = []
+    packed_words = 0
     for para in paragraphs:
         words = para.split()
+        if pack and len(words) <= max_words:
+            if packed and packed_words + len(words) > max_words:
+                chunks.append("\n\n".join(packed))
+                packed, packed_words = [], 0
+            packed.append(para)
+            packed_words += len(words)
+            continue
+        if packed:
+            chunks.append("\n\n".join(packed))
+            packed, packed_words = [], 0
         if len(words) <= max_words:
             chunks.append(para)
             continue
         for start in range(0, len(words), max_words - overlap):
             chunks.append(" ".join(words[start : start + max_words]))
+    if packed:
+        chunks.append("\n\n".join(packed))
     return chunks
 
 
+@functools.lru_cache(maxsize=65536)
+def _bucket(token: str) -> tuple[int, float]:
+    h = int(hashlib.md5(token.encode(), usedforsecurity=False).hexdigest(), 16)
+    return h % DIM, 1.0 if (h >> 8) % 2 else -1.0
+
+
 def mock_embedding(text: str) -> list[float]:
-    vec = [0.0] * DIM
+    acc: dict[int, float] = {}
     for tok in tokenize(text):
-        h = int(hashlib.md5(tok.encode(), usedforsecurity=False).hexdigest(), 16)
-        vec[h % DIM] += 1.0 if (h >> 8) % 2 else -1.0
-    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
-    return [v / norm for v in vec]
+        bucket, sign = _bucket(tok)
+        acc[bucket] = acc.get(bucket, 0.0) + sign
+    norm = math.sqrt(sum(acc[b] * acc[b] for b in sorted(acc))) or 1.0
+    vec = [0.0] * DIM
+    for bucket, value in acc.items():
+        vec[bucket] = value / norm
+    return vec
 
 
 @dataclass
