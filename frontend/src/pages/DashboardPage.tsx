@@ -71,7 +71,7 @@ export default function DashboardPage() {
         <Grid size={{ xs: 12, md: 6 }}>
           <Section title="Domain compliance">
             <ResponsiveContainer width="100%" height={300}>
-              <RadarChart data={data.domain_compliance} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?gap_domain=${String(l)}${dq}`); }}>
+              <RadarChart data={data.domain_compliance} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?score_domain=${String(l)}${dq}`); }}>
                 <PolarGrid /><PolarAngleAxis dataKey="domain" tickFormatter={humanize} /><PolarRadiusAxis domain={[0, 100]} />
                 <Radar dataKey="average_score" name="Average score" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.45} /><Tooltip />
               </RadarChart>

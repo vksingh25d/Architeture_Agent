@@ -28,6 +28,7 @@ export default function KnowledgePage() {
         {data?.results.map((r: any, i: number) => (
           <Card key={i}>
             <CardContent>
+              <Typography variant="subtitle1" sx={{ fontWeight: 600, mb: 0.5 }}>{r.standard_name}</Typography>
               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1, flexWrap: 'wrap', gap: 1 }}>
                 <Chip color="primary" label={r.citation} /><Chip size="small" label={humanize(r.domain)} />
                 <Chip size="small" variant="outlined" label={`RRF ${r.score.toFixed(4)}`} />

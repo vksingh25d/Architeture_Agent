@@ -117,10 +117,10 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Coverage and confidence">
           <ResponsiveContainer width="100%" height={300}>
-            <RadarChart data={scores.map((s) => ({ ...s, coverage: Math.round(s.evidence_coverage * 100), confidence: Math.round(s.agent_confidence * 100) }))}>
+            <RadarChart data={scores.map((s) => ({ ...s, coverage: s.evidence_coverage == null ? null : Math.round(s.evidence_coverage * 100), confidence: s.agent_confidence == null ? null : Math.round(s.agent_confidence * 100) }))}>
               <PolarGrid /><PolarAngleAxis dataKey="label" /><PolarRadiusAxis domain={[0, 100]} />
               <Radar dataKey="coverage" name="Evidence coverage %" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.35} />
-              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip />
+              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip formatter={(v) => (v == null ? '–' : `${v}%`)} />
             </RadarChart>
           </ResponsiveContainer>
         </Section>

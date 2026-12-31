@@ -57,6 +57,7 @@ async def list_evaluations(
     outcome: str | None = None,
     gap: str | None = Query(None, max_length=300),
     gap_domain: str | None = Query(None, max_length=60),
+    score_domain: str | None = Query(None, max_length=60),
     month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     risk: str | None = Query(None, pattern="^(critical|high|medium|low)$"),
     business_domain: str | None = Query(None, max_length=120),
@@ -69,7 +70,9 @@ async def list_evaluations(
     if outcome:
         stmt = stmt.where(Evaluation.outcome == outcome)
     if gap or gap_domain:
-        open_gaps = select(Finding.evaluation_id).where(Finding.evaluation_status.in_(("non_compliant", "partially_compliant")))
+        open_gaps = select(Finding.evaluation_id).where(
+            Finding.evaluation_status.in_(("non_compliant", "partially_compliant")), Finding.remediation_status.notin_(("waived", "resolved"))
+        )
         if gap:
             open_gaps = open_gaps.where(Finding.title == gap)
         if gap_domain:
@@ -79,6 +82,9 @@ async def list_evaluations(
         stmt = stmt.where(Evaluation.architecture_id.in_(select(Architecture.id).where(Architecture.domain == business_domain)))
     if gap:
         stmt = stmt.where(Evaluation.id.in_(await _current_run_ids(db)))
+    if score_domain:
+        assessed = select(EvaluationScore.evaluation_id).where(EvaluationScore.domain == score_domain, EvaluationScore.status != "not_assessed")
+        stmt = stmt.where(Evaluation.id.in_(assessed), Evaluation.id.in_(await _current_run_ids(db)))
     if risk:
         done = (
             await db.execute(

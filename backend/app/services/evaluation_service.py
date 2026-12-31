@@ -216,7 +216,8 @@ async def process_evaluation(evaluation_id: str) -> None:
 
             tmpl_v = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
             scope = list(dict.fromkeys([*(arch.applicable_standards or []), *(tmpl_v.applicable_standards if tmpl_v else [])]))
-            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress)
+            std_settings = {s.standard_id: (s.severity, s.classification) for s in (await db.execute(select(Standard))).scalars()}
+            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress, std_settings)
             await db.refresh(ev, attribute_names=["status"])
             if ev.status == "cancelled":
                 raise EvaluationCancelled

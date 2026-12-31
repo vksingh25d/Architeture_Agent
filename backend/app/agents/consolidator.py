@@ -44,7 +44,27 @@ def deduplicate(results: list[AgentResult]) -> tuple[list[AgentResult], list[dic
     return results, conflicts
 
 
-async def consolidate(results: list[AgentResult], weights: dict[str, float] | None) -> tuple[ScoreCard, str, list[dict], int, int]:
+_SEV_RANK = ("informational", "low", "medium", "high", "critical")
+
+
+def apply_standard_settings(results: list[AgentResult], settings: dict[str, tuple[str | None, str | None]] | None) -> None:
+    """A standard its owner downgraded (e.g. Optional, Low) caps the findings that cite it before they are scored."""
+    for r in results:
+        for i, f in enumerate(r.findings):
+            sev, cls = (settings or {}).get(f.standard_id or "", (None, None))
+            upd: dict = {}
+            if sev in _SEV_RANK and f.severity in _SEV_RANK and _SEV_RANK.index(sev) < _SEV_RANK.index(f.severity):
+                upd["severity"] = sev
+            if cls and cls != "mandatory" and f.is_mandatory:
+                upd["is_mandatory"] = False
+            if upd:
+                r.findings[i] = f.model_copy(update=upd)
+
+
+async def consolidate(
+    results: list[AgentResult], weights: dict[str, float] | None, standard_settings: dict | None = None
+) -> tuple[ScoreCard, str, list[dict], int, int]:
+    apply_standard_settings(results, standard_settings)
     results, conflicts = deduplicate(results)
     card = score(results, weights)
     gaps = sorted(

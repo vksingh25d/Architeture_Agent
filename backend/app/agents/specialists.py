@@ -103,14 +103,14 @@ class TemplateComplianceAgent(SpecialistAgent):
                 AgentFinding(
                     finding_id="TPL-X01",
                     domain="template",
-                    title="Unrecognized diagram elements need clarification",
+                    title="Diagram elements need clarification",
                     description=f"{len(model.clarifications)} element(s) need clarification: "
                     + "; ".join(getattr(q, "question", "") or str(q.element_ref) for q in model.clarifications[:5]),
                     severity="low",
                     status="requires_review",
                     method="template",
                     component_ids=[c.element_ref for c in model.clarifications],
-                    recommendation="Confirm the technology and role of these elements.",
+                    recommendation="Answer the clarification question for each element listed, then re-run the evaluation.",
                     confidence=0.5,
                 )
             )

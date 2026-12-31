@@ -61,7 +61,7 @@ def _cites_other_standard(e, standard_id: str | None) -> bool:
     return bool(m) and m.group(1) != standard_id and not ref.startswith("COMP-")
 
 
-def _pdf_evidence(f: dict, report: dict | None = None) -> str:
+def _pdf_evidence(f: dict, report: dict | None = None, full: bool = False) -> str:
     """At most two short evidence lines, preferring the finding's own standard and skipping text that repeats the finding."""
     items = f.get("evidence") or []
     items = items if isinstance(items, list) else [items]
@@ -76,8 +76,8 @@ def _pdf_evidence(f: dict, report: dict | None = None) -> str:
     for e in [*found, *own]:
         t = _text(e).strip()
         if t and t not in repeats and t not in out:
-            out.append(t if len(t) <= 180 else t[:177] + "…")
-        if len(out) == 2:
+            out.append(t if full or len(t) <= 180 else t[:177] + "…")
+        if len(out) == 2 and not full:
             break
     return "; ".join(out)
 
@@ -200,7 +200,7 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 
 def to_html(report: dict) -> str:
     for f in report.get("findings") or []:
-        f["evidence_display"] = _pdf_evidence(f, report)
+        f["evidence_display"] = _pdf_evidence(f, report, full=True)
         f["evidence_items"] = [
             {**e, "reference": _component_names([e["reference"]], report)} if str(e.get("reference") or "").startswith("COMP-") else e
             for e in f.get("evidence") or []
@@ -289,7 +289,7 @@ def to_xlsx(report: dict) -> bytes:
                 f["is_mandatory"],
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
-                _pdf_evidence(f, report),
+                _pdf_evidence(f, report, full=True),
                 _text(f.get("diagram_reference")) or _component_names(f.get("component_keys"), report),
                 f["assigned_owner"],
                 f["remediation_status"],
@@ -434,7 +434,10 @@ def to_pdf(report: dict) -> bytes:
     if m.get("standards"):
         mt = Table(
             [["Standard", "Version", "Effective", "Status"]]
-            + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", _label(st["status"])] for st in m["standards"]],
+            + [
+                [st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", Paragraph(escape(_label(st["status"])), styles["Normal"])]
+                for st in m["standards"]
+            ],
             colWidths=[200, 80, 100, 135],
             repeatRows=1,
         )

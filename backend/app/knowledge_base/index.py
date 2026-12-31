@@ -81,7 +81,17 @@ class LocalHybridIndex:
         for i, piece in enumerate(pieces, start=1):
             cid = f"{standard_id}-v{version}-{i}"
             self.chunks[cid] = Chunk(
-                cid, standard_id, name, domain, version, effective_date, approval_status, piece, str(i), mock_embedding(piece), tokenize(piece)
+                cid,
+                standard_id,
+                name,
+                domain,
+                version,
+                effective_date,
+                approval_status,
+                piece,
+                str(i),
+                mock_embedding(f"{name}\n{piece}"),
+                tokenize(f"{name} {piece}"),
             )
         return len(pieces)
 

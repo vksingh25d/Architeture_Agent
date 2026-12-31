@@ -269,3 +269,18 @@ def test_active_content_real_tags_and_links_only():
         assert _active_content(bad, markdown=md), bad
     assert not _active_content(b"- JavaScript: ES2022 or later\n- Never use `<form>` or `<script>` in pages\n```\n<script>x</script>\n```\n", markdown=True)
     assert not _active_content(b"<p>JavaScript: ES2022 or later.</p><p>Do not use &lt;form&gt; or &lt;script&gt; tags.</p><img src='data:image/png;base64,xx'>")
+
+
+def test_downgraded_standard_caps_findings_before_scoring():
+    from types import SimpleNamespace
+
+    from app.agents.consolidator import apply_standard_settings
+
+    class F(SimpleNamespace):
+        def model_copy(self, update):
+            return F(**{**vars(self), **update})
+
+    r = SimpleNamespace(findings=[F(standard_id="SEC-001", severity="critical", is_mandatory=True), F(standard_id="X-1", severity="high", is_mandatory=True)])
+    apply_standard_settings([r], {"SEC-001": ("low", "optional")})
+    assert (r.findings[0].severity, r.findings[0].is_mandatory) == ("low", False)
+    assert (r.findings[1].severity, r.findings[1].is_mandatory) == ("high", True)
