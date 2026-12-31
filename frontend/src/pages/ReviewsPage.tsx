@@ -23,7 +23,7 @@ export default function ReviewsPage() {
                   <Box>
                     <Typography variant="h6">{e.architecture_name}</Typography>
                     <Typography variant="body2" color="text.secondary">{e.reference}</Typography>
-                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}><StatusChip status={e.outcome} />{e.auto_approval_blocked && <StatusChip status="escalated" />}</Stack>
+                    <Stack direction="row" spacing={1} sx={{ mt: 1 }}><StatusChip status={e.outcome} />{e.auto_approval_blocked && <StatusChip status="approval_blocked" />}</Stack>
                   </Box>
                 </Stack>
                 {e.auto_approval_blocked && <Alert severity="error" sx={{ mt: 2 }}>A mandatory critical control failed. It needs a waiver or a fix before approval.</Alert>}

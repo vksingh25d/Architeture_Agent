@@ -1,4 +1,4 @@
-import { Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
+import { Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { useState } from 'react';
 import { errorMessage } from '../api/client';
 import { useApiMutation, useWaivers } from '../api/hooks';
@@ -23,12 +23,13 @@ export default function WaiversPage() {
       <ErrorAlert error={error} />
       <Card>
         <Table aria-label="Waivers">
-          <TableHead><TableRow><TableCell>Reason</TableCell><TableCell>Owner</TableCell><TableCell>Expires</TableCell><TableCell>Compensating controls</TableCell><TableCell>Requested by</TableCell><TableCell>Status</TableCell><TableCell /></TableRow></TableHead>
+          <TableHead><TableRow><TableCell>Finding waived</TableCell><TableCell>Reason</TableCell><TableCell>Owner</TableCell><TableCell>Expires</TableCell><TableCell>Compensating controls</TableCell><TableCell>Requested by</TableCell><TableCell>Status</TableCell><TableCell /></TableRow></TableHead>
           <TableBody>
             {data?.items.map((w) => (
               <TableRow key={w.id}>
+                <TableCell><code title={w.finding_ref ?? ''}>{w.finding_ref ? w.finding_ref.split('-').slice(-2).join('-') : '–'}</code> {w.finding_title}{w.finding_severity && <> · {w.finding_severity}</>}</TableCell>
                 <TableCell>{w.reason}</TableCell><TableCell>{w.owner}</TableCell><TableCell>{w.expiry_date}</TableCell><TableCell>{w.compensating_controls ?? '–'}</TableCell>
-                <TableCell>{w.requested_by}</TableCell><TableCell><StatusChip status={w.status} /></TableCell>
+                <TableCell>{w.requested_by}</TableCell><TableCell><StatusChip status={w.status} />{w.decision_comment && <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>{w.decision_comment}</Typography>}</TableCell>
                 <TableCell>
                   {w.status === 'requested' && can('waiver:approve') && (
                     <>

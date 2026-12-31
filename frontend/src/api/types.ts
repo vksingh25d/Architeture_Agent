@@ -48,7 +48,7 @@ export interface Finding {
   created_by: string; modified_by: string; modified_date: string; recommendations?: Recommendation[]; evidence?: Evidence[]; waivers?: Waiver[];
 }
 export interface Approval { id: string; evaluation_id: string; architecture_id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_by_role: string; created_date: string }
-export interface Waiver { id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
+export interface Waiver { finding_ref?: string | null; finding_title?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
 export interface TemplateVersion {
   id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: unknown[];
   required_metadata: string[]; required_components: unknown[]; expected_relationships: unknown[]; applicable_standards: string[]; state?: 'current' | 'effective' | 'scheduled' | 'expired';

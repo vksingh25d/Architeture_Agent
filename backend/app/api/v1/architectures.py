@@ -113,7 +113,7 @@ async def upload_document(
     architecture_id: str,
     request: Request,
     file: UploadFile = File(...),
-    version: str = Form("1.0"),
+    version: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
     p: Principal = Depends(require("architecture:write")),
 ):
@@ -139,7 +139,9 @@ async def upload_document(
         validate_upload(fmt, data)
     except DiagramRejected as e:
         raise ValidationFailed(str(e)) from None
-    if not re.fullmatch(r"\d{1,3}\.\d{1,3}", version):
+    if version is None:
+        version = (arch.document_version or "1.0")[:30]
+    elif not re.fullmatch(r"\d{1,3}\.\d{1,3}", version):
         raise ValidationFailed("Document version must look like 1.0")
     digest = sha256(data)
     dup = next((d for d in arch.documents if not d.is_deleted and d.sha256 == digest and d.malware_scan_status == "clean"), None)

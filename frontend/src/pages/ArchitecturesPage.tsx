@@ -7,7 +7,7 @@ import { DemoChip, ErrorAlert, Loading, PageHeader, StatusChip, fmtDate, humaniz
 import { useAuth } from '../store/auth';
 
 export const ARCH_TYPES = ['solution', 'application', 'integration', 'data', 'infrastructure', 'cloud', 'security', 'ai_ml'];
-const STATUSES = ['draft', 'submitted', 'evaluating', 'pending_review', 'approved', 'approved_with_conditions', 'rejected', 'changes_requested', 'escalated', 'deferred'];
+const STATUSES = ['draft', 'submitted', 'evaluating', 'pending_review', 'approved', 'approved_with_conditions', 'rejected', 'changes_requested', 'escalated', 'deferred', 'evaluation_failed'];
 
 export default function ArchitecturesPage() {
   const [page, setPage] = useState(0);
