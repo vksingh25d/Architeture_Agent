@@ -108,7 +108,7 @@ function Overview({ ev }: { ev: Evaluation }) {
         <Section title="Domain scores">
           <ResponsiveContainer width="100%" height={300}>
             <BarChart data={scores} layout="vertical" margin={{ left: 30 }}>
-              <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" domain={[0, 100]} /><YAxis type="category" dataKey="label" width={110} /><Tooltip />
+              <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" domain={[0, 100]} /><YAxis type="category" dataKey="label" width={110} /><Tooltip formatter={(v, _n, item) => (item?.payload?.status === 'not_assessed' ? '–' : v)} />
               <Bar dataKey="score" name="Score">{scores.map((s) => <Cell key={s.domain} fill={statusColor[s.status] ?? '#4f46e5'} />)}</Bar>
             </BarChart>
           </ResponsiveContainer>
@@ -117,10 +117,10 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Coverage and confidence">
           <ResponsiveContainer width="100%" height={300}>
-            <RadarChart data={scores.map((s) => ({ ...s, coverage: Math.round((s.evidence_coverage ?? 0) * 100), coverage_na: s.evidence_coverage == null, confidence: Math.round((s.agent_confidence ?? 0) * 100), confidence_na: s.agent_confidence == null }))}>
+            <RadarChart data={scores.map((s) => ({ ...s, label: s.status === 'not_assessed' ? `${s.label} (n/a)` : s.label, coverage: s.evidence_coverage == null ? null : Math.round(s.evidence_coverage * 100), confidence: s.agent_confidence == null ? null : Math.round(s.agent_confidence * 100) }))}>
               <PolarGrid /><PolarAngleAxis dataKey="label" /><PolarRadiusAxis domain={[0, 100]} />
               <Radar dataKey="coverage" name="Evidence coverage %" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.35} />
-              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip formatter={(v, _n, item) => (item?.payload?.[`${String(item?.dataKey)}_na`] ? '–' : `${v}%`)} />
+              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip filterNull={false} formatter={(v) => (v == null ? '–' : `${v}%`)} />
             </RadarChart>
           </ResponsiveContainer>
         </Section>

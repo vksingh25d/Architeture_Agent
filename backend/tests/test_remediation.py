@@ -225,7 +225,7 @@ async def test_risk_drilldown_matches_dashboard_risks(client):
 
 
 def test_active_content_variants_rejected():
-    from app.api.v1.catalog import _active_content
+    from app.document_processing.active_content import active_content as _active_content
 
     for bad in (
         b'<a href="jav&#x61;script:alert(1)">x</a>',
@@ -256,7 +256,7 @@ def test_dashed_border_becomes_zone_box():
 
 
 def test_active_content_real_tags_and_links_only():
-    from app.api.v1.catalog import _active_content
+    from app.document_processing.active_content import active_content as _active_content
 
     for bad, md in (
         (b"\xff\xfe" + "<p>x</p><script>alert(1)</script>".encode("utf-16-le"), False),

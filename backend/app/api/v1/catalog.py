@@ -1,11 +1,8 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
-import re
 from datetime import date, timedelta
-from html.parser import HTMLParser
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from markdown_it import MarkdownIt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +11,7 @@ from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.core.versioning import current_standard_version, effective_template_version
+from app.document_processing.active_content import SCAN_TIMEOUT_SECONDS, ScanTimeout, has_active_content
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
 from app.knowledge_base.index import get_index
@@ -91,60 +89,6 @@ async def add_template_version(
     await db.commit()
     await db.refresh(t, attribute_names=["versions"])
     return S.template(t)
-
-
-_ACTIVE_ELEMENTS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "form", "portal"}
-_URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "codebase", "srcset", "ping"}
-_ANIMATION = {"animate", "set", "animatemotion", "animatetransform"}
-_RASTER = ("data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp", "data:image/bmp", "data:image/avif")
-_MD = MarkdownIt("commonmark", {"html": True})
-_MD.validateLink = lambda url: True  # keep every link so the HTML check judges it
-
-
-class _ActiveContent(HTMLParser):
-    """Tokenizes like a browser: real start tags with entity-decoded attribute values; text, comments and escaped markup are ignored."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.found = False
-
-    def handle_starttag(self, tag: str, attrs: list) -> None:
-        a = {k.lower(): v or "" for k, v in attrs}
-        image = tag in ("img", "image")
-        self.found = self.found or (
-            tag in _ACTIVE_ELEMENTS
-            or any(k.startswith("on") for k in a)
-            or (tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh")
-            or any(_unsafe_url(u, image) for k in _URL_ATTRS & a.keys() for u in (a[k].split(",") if k == "srcset" else [a[k]]))
-            or (tag in _ANIMATION and any(_unsafe_url(u) for k in ("to", "from", "by", "values") for u in a.get(k, "").split(";")))
-        )
-
-
-def _decode(data: bytes) -> str:
-    """UTF-16 files (with or without a BOM) must be read as UTF-16, or their tags hide behind null bytes."""
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return data.decode("utf-16", "ignore")
-    head = data[:400]
-    if head.count(0) > len(head) // 4:
-        return data.decode("utf-16-le" if head[1::2].count(0) > head[0::2].count(0) else "utf-16-be", "ignore")
-    return data.decode("utf-8-sig", "ignore")
-
-
-def _unsafe_url(value: str, image: bool = False) -> bool:
-    """javascript:/vbscript: targets and data: documents run code; an <img> may still show any data: image, since images cannot run scripts."""
-    v = re.sub(r"[\x00-\x20]+", "", value).lower()
-    if v.startswith(("javascript:", "vbscript:")):
-        return True
-    return v.startswith("data:") and not v.startswith("data:image/" if image else _RASTER)
-
-
-def _active_content(data: bytes, markdown: bool = False) -> bool:
-    """Judges a file the way it would be displayed: Markdown is rendered by markdown-it with raw HTML kept, then the HTML is tokenized
-    and only real tags and attribute values count, never code blocks, escaped text or prose."""
-    p = _ActiveContent()
-    p.feed(_MD.render(_decode(data)) if markdown else _decode(data))
-    p.close()
-    return p.found
 
 
 @router.get("/standards")
@@ -228,7 +172,14 @@ async def upload_standard_document(
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext not in SUPPORTED_FORMATS:
         raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
-    if ext in ("html", "htm", "xhtml", "md", "markdown") and _active_content(data, markdown=ext in ("md", "markdown")):
+    if ext in ("html", "htm", "xhtml", "md", "markdown"):
+        try:
+            active = await has_active_content(data, markdown=ext in ("md", "markdown"))
+        except ScanTimeout:
+            raise ValidationFailed(
+                f"The file is too complex to check for scripts within {SCAN_TIMEOUT_SECONDS:g} seconds; simplify it and upload again"
+            ) from None
+    if ext in ("html", "htm", "xhtml", "md", "markdown") and active:
         raise ValidationFailed(
             "Standards cannot contain scripts, frames, forms, event handlers, meta refresh or javascript:/data: links; remove them and upload again"
         )
