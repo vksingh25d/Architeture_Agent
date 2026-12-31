@@ -222,3 +222,21 @@ async def test_risk_drilldown_matches_dashboard_risks(client):
         )
         assert "locked_reason" in (await client.get(f"/api/v1/evaluations/{e['id']}", headers=h)).json()
     assert (await client.get("/api/v1/evaluations", headers=h, params={"risk": "severe"})).status_code == 422
+
+
+def test_active_content_variants_rejected():
+    from app.api.v1.catalog import _active_content
+
+    for bad in (
+        b'<a href="jav&#x61;script:alert(1)">x</a>',
+        b'<a href="java\tscript:alert(1)">x</a>',
+        b"<svg/onload=alert(1)>",
+        b'<a href="data:text/html;base64,xx">x</a>',
+        b'<meta http-equiv="refresh" content="0;url=x">',
+        b"<base href=//x><form><input type=password></form>",
+        b"<frame src=x>",
+        b"<applet code=x>",
+        b"# Title\n<script>alert(1)</script>",
+    ):
+        assert _active_content(bad), bad
+    assert not _active_content(b"<h1>Standard</h1><p>Use TLS 1.2; data: classified.</p><a href='https://x'>link</a>")

@@ -137,6 +137,14 @@ function Overview({ ev }: { ev: Evaluation }) {
             </TableBody>
           </Table>
           <Box component="ul" sx={{ mt: 2, mb: 0 }}>{ev.scoring_explanation?.lines?.map((l) => <li key={l}><Typography variant="body2">{l}</Typography></li>)}</Box>
+          {(ev.scoring_explanation?.manifest?.standards?.length ?? 0) > 0 && (
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="subtitle2">Standards applied</Typography>
+              {ev.scoring_explanation?.manifest?.standards?.map((s) => (
+                <Typography key={s.standard_id} variant="body2" color="text.secondary">{s.standard_id}{s.version ? ` v${s.version}` : ''}{s.name ? ` · ${s.name}` : ''}: {s.status}</Typography>
+              ))}
+            </Box>
+          )}
         </Section>
       </Grid>
       {ev.supervisor_plan && (
@@ -161,7 +169,7 @@ function Findings({ ev }: { ev: Evaluation }) {
   const { data, isLoading, error } = useFindings(ev.id, { page: page + 1, page_size: 25, ...filters });
   const set = (k: keyof typeof filters) => (e: React.ChangeEvent<HTMLInputElement>) => { setFilters({ ...filters, [k]: e.target.value }); setPage(0); };
   const opts: Record<keyof typeof filters, string[]> = {
-    severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: (ev.scores ?? []).map((s) => s.domain),
+    severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: [...new Set([...(ev.scores ?? []).map((s) => s.domain), 'template', 'cloud', 'security', 'integration', 'data', 'nfr', 'devops', 'cost'])],
     evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable'], method: ['rule', 'graph', 'rag', 'template'],
   };
   return (
@@ -202,7 +210,7 @@ function FindingDrawer({ id, model, locked, onClose }: { id?: string; model?: Ev
   const [waiver, setWaiver] = useState(false);
   const [changes, setChanges] = useState({ severity: '', evaluation_status: '', assigned_owner: '', remediation_status: '' });
   const changed = Object.fromEntries(Object.entries(changes).filter(([, v]) => v));
-  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
+  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings'], ['evaluation'], ['evaluations']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
   return (
     <Drawer anchor="right" open={!!id} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 620 }, p: 3 } }}>
       {f && (
@@ -246,7 +254,7 @@ function FindingDrawer({ id, model, locked, onClose }: { id?: string; model?: Ev
           {!locked && can('waiver:request') && ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (
             <Button sx={{ mt: 2 }} onClick={() => setWaiver(true)}>Request waiver</Button>
           )}
-          <WaiverDialog open={waiver} findingId={f.id} onClose={() => setWaiver(false)} />
+          <WaiverDialog open={waiver} findingId={f.id} subject={`${f.finding_ref}: ${f.title}`} onClose={() => setWaiver(false)} />
         </Box>
       )}
     </Drawer>
@@ -260,21 +268,21 @@ const waiverSchema = z.object({
   compensating_controls: z.string(),
 });
 
-function WaiverDialog({ open, findingId, onClose }: { open: boolean; findingId: string; onClose: () => void }) {
+function WaiverDialog({ open, findingId, subject, onClose }: { open: boolean; findingId: string; subject: string; onClose: () => void }) {
   const qc = useQueryClient();
   const [error, setError] = useState<unknown>(null);
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof waiverSchema>>({
     resolver: zodResolver(waiverSchema), defaultValues: { reason: '', owner: '', expiry_date: '', compensating_controls: '' },
   });
   const submit = handleSubmit(async (v) => {
-    try { await api.post('/waivers', { ...v, finding_id: findingId }); qc.invalidateQueries({ queryKey: ['finding', findingId] }); onClose(); } catch (e) { setError(e); }
+    try { await api.post('/waivers', { ...v, finding_id: findingId }); qc.invalidateQueries({ queryKey: ['finding', findingId] }); qc.invalidateQueries({ queryKey: ['evaluation'] }); onClose(); } catch (e) { setError(e); }
   });
   const f = (name: keyof z.infer<typeof waiverSchema>, label: string, extra: Record<string, unknown> = {}) => (
     <Controller name={name} control={control} render={({ field }) => <TextField {...field} {...extra} fullWidth label={label} error={!!errors[name]} helperText={errors[name]?.message} sx={{ mt: 2 }} />} />
   );
   return (
     <Dialog open={open} onClose={onClose} fullWidth>
-      <DialogTitle>Request waiver</DialogTitle>
+      <DialogTitle>Request waiver for {subject}</DialogTitle>
       <DialogContent>
         <ErrorAlert error={error} />
         {f('reason', 'Business justification', { multiline: true, minRows: 3 })}
@@ -390,6 +398,7 @@ function Decision({ ev }: { ev: Evaluation }) {
       await api.post(`/evaluations/${ev.id}/approvals`, { decision: v.decision, comments: v.comments, conditions: v.conditions.split('\n').map((c) => c.trim()).filter(Boolean) });
       setError(null);
       setDone(v.decision);
+      qc.removeQueries({ queryKey: ['finding'] });
       qc.invalidateQueries();
     } catch (e) { setError(e); }
     setConfirm(null);

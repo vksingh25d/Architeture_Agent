@@ -17,6 +17,7 @@ export interface Architecture {
   evaluations?: Evaluation[]; history?: AuditEntry[];
 }
 export interface ScoringExplanation {
+  manifest?: { standards?: { standard_id: string; name?: string | null; version?: string | null; status: string }[] };
   lines?: string[]; risk_counts?: Record<string, number>; blocking_findings?: string[]; summary?: string; outcome_label?: string;
   [k: string]: unknown;
 }

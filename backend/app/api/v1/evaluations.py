@@ -37,6 +37,18 @@ async def start_evaluation(
     return S.evaluation(ev)
 
 
+async def _current_run_ids(db: AsyncSession) -> list[str]:
+    """The latest completed run of each live architecture: what the dashboard counts."""
+    done = (
+        await db.execute(
+            select(Evaluation.id, Evaluation.architecture_id, Evaluation.completed_at)
+            .join(Architecture, Architecture.id == Evaluation.architecture_id)
+            .where(Evaluation.status == "completed", Architecture.is_deleted.is_(False))
+        )
+    ).all()
+    return list({r.architecture_id: r.id for r in sorted(done, key=lambda r: str(r.completed_at or ""))}.values())
+
+
 @router.get("/evaluations")
 async def list_evaluations(
     params: PageParams = Depends(page_params),
@@ -47,6 +59,7 @@ async def list_evaluations(
     gap_domain: str | None = Query(None, max_length=60),
     month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     risk: str | None = Query(None, pattern="^(critical|high|medium|low)$"),
+    business_domain: str | None = Query(None, max_length=120),
     db: AsyncSession = Depends(get_db),
     _: Principal = Depends(require("architecture:read")),
 ):
@@ -62,6 +75,10 @@ async def list_evaluations(
         if gap_domain:
             open_gaps = open_gaps.where(Finding.domain == gap_domain)
         stmt = stmt.where(Evaluation.id.in_(open_gaps))
+    if business_domain:
+        stmt = stmt.where(Evaluation.architecture_id.in_(select(Architecture.id).where(Architecture.domain == business_domain)))
+    if gap:
+        stmt = stmt.where(Evaluation.id.in_(await _current_run_ids(db)))
     if risk:
         done = (
             await db.execute(

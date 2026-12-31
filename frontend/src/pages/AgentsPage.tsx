@@ -15,6 +15,7 @@ export default function AgentsPage() {
       {isLoading && <Loading />}
       <ErrorAlert error={error ?? update.error} />
       <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>Enabled weights total {Math.round(total * 100)}% (normalised at scoring time).</Typography>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 2 }}>A template with its own scoring weights overrides these weights for evaluations that use it.</Typography>
       <Grid container spacing={2}>
         {data?.map((a) => (
           <Grid key={a.id} size={{ xs: 12, md: 6, lg: 4 }}>

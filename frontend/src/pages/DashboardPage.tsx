@@ -11,6 +11,7 @@ const PIE = ['#4f46e5', '#06b6d4', '#22c55e', '#f59e0b', '#ef4444', '#8b5cf6', '
 
 export default function DashboardPage() {
   const [domain, setDomain] = useState('');
+  const dq = domain ? `&business_domain=${encodeURIComponent(domain)}` : '';
   const { data, isLoading, error } = useDashboard(domain || undefined);
   const nav = useNavigate();
   if (isLoading) return <Loading />;
@@ -40,14 +41,14 @@ export default function DashboardPage() {
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Architectures" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/architectures')} onKeyDown={(e) => e.key === 'Enter' && nav('/architectures')}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Evaluations" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations')}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. compliance" value={t.average_score ?? '–'} icon={<Speed />} color="#22c55e" /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations?risk=critical')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations?risk=critical')}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav(`/evaluations?risk=critical${dq}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/evaluations?risk=critical${dq}`)}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Pending ARB" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/reviews')} onKeyDown={(e) => e.key === 'Enter' && nav('/reviews')}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. eval time" value={t.average_evaluation_seconds != null ? `${t.average_evaluation_seconds}s` : '–'} icon={<Timer />} color="#8b5cf6" /></Grid>
 
         <Grid size={{ xs: 12, lg: 8 }}>
           <Section title="Compliance trend">
             <ResponsiveContainer width="100%" height={260}>
-              <LineChart data={data.compliance_trend} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?month=${String(l).slice(0, 7)}`); }}>
+              <LineChart data={data.compliance_trend} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?month=${String(l).slice(0, 7)}${dq}`); }}>
                 <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="date" /><YAxis domain={[0, 100]} /><Tooltip /><Legend />
                 <Line type="monotone" dataKey="average_score" name="Average score" stroke="#4f46e5" strokeWidth={3} dot={{ r: 5 }} />
                 <Line type="monotone" dataKey="reviews" name="Reviews" stroke="#f59e0b" strokeWidth={2} dot={{ r: 4 }} />
@@ -59,7 +60,7 @@ export default function DashboardPage() {
           <Section title="Open risks by severity">
             <ResponsiveContainer width="100%" height={260}>
               <PieChart>
-                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label cursor="pointer" onClick={(d: unknown) => nav(`/evaluations?risk=${String((d as { name?: string }).name ?? '').toLowerCase()}`)}>
+                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label cursor="pointer" onClick={(d: unknown) => nav(`/evaluations?risk=${String((d as { name?: string }).name ?? '').toLowerCase()}${dq}`)}>
                   {risk.map((r) => <Cell key={r.name} fill={severityColor[r.name]} />)}
                 </Pie>
                 <Tooltip /><Legend />
@@ -70,7 +71,7 @@ export default function DashboardPage() {
         <Grid size={{ xs: 12, md: 6 }}>
           <Section title="Domain compliance">
             <ResponsiveContainer width="100%" height={300}>
-              <RadarChart data={data.domain_compliance} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?gap_domain=${String(l)}`); }}>
+              <RadarChart data={data.domain_compliance} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?gap_domain=${String(l)}${dq}`); }}>
                 <PolarGrid /><PolarAngleAxis dataKey="domain" tickFormatter={humanize} /><PolarRadiusAxis domain={[0, 100]} />
                 <Radar dataKey="average_score" name="Average score" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.45} /><Tooltip />
               </RadarChart>
@@ -91,7 +92,7 @@ export default function DashboardPage() {
           <Section title="Most common compliance gaps">
             <List dense>
               {data.top_gaps.map((g) => (
-                <Stack key={g.title} direction="row" justifyContent="space-between" role="link" tabIndex={0} onClick={() => nav(`/evaluations?gap=${encodeURIComponent(g.title)}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/evaluations?gap=${encodeURIComponent(g.title)}`)} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}>
+                <Stack key={g.title} direction="row" justifyContent="space-between" role="link" tabIndex={0} onClick={() => nav(`/evaluations?gap=${encodeURIComponent(g.title)}${dq}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/evaluations?gap=${encodeURIComponent(g.title)}${dq}`)} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}>
                   <Typography variant="body2">{g.title}</Typography><Typography variant="body2" fontWeight={700}>{g.count}</Typography>
                 </Stack>
               ))}

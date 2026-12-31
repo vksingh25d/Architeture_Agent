@@ -139,6 +139,14 @@ def parse_drawio(data: bytes) -> RawDiagram:
                     diagram.text.append(value)
                     continue
                 diagram.shapes.append(RawShape(cid, value, style, page_no, bbox, cell.get("parent"), is_container))
+    # A shape drawn on top of a VNet or zone without being grouped into it still belongs to it.
+    zones = [z for z in diagram.shapes if z.is_container and z.bbox]
+    zone_ids = {z.element_id for z in zones}
+    for sh in diagram.shapes:
+        if sh.bbox and not sh.is_container and sh.parent not in zone_ids:
+            outer = [z for z in zones if z.page == sh.page and _contains(z.bbox, sh.bbox)]
+            if outer:
+                sh.parent = min(outer, key=lambda z: z.bbox[2] * z.bbox[3]).element_id
     return diagram
 
 
@@ -332,12 +340,14 @@ def _pdf_vectors(data: bytes, diagram: RawDiagram) -> None:
     with pdfplumber.open(io.BytesIO(data)) as pdf:
         for page_no, page in enumerate(pdf.pages[:20], start=1):
             shut = [c for c in page.curves if _closed_path(c)]
+            outlines = [r for r in [*page.rects, *shut] if r["x1"] - r["x0"] > 4 and r["bottom"] - r["top"] > 4]
+            boxes = [[r["x0"], r["top"], r["x1"] - r["x0"], r["bottom"] - r["top"]] for r in outlines]
+            # A filled panel with no border behind several boxes is the page background, not a zone.
             boxes = [
-                [r["x0"], r["top"], r["x1"] - r["x0"], r["bottom"] - r["top"]]
-                for r in [*page.rects, *shut]
-                if r["x1"] - r["x0"] > 4 and r["bottom"] - r["top"] > 4
+                b
+                for r, b in zip(outlines, boxes, strict=True)
+                if b[2] * b[3] < 0.8 * page.width * page.height and (r.get("stroke") or sum(_contains(b, o) for o in boxes) < 2)
             ]
-            boxes = [b for b in boxes if b[2] * b[3] < 0.8 * page.width * page.height]
             if not boxes:
                 continue
             holds = [any(j != i and _contains(b, o) for j, o in enumerate(boxes)) for i, b in enumerate(boxes)]

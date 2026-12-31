@@ -1,5 +1,6 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
+import html
 import re
 from datetime import date, timedelta
 
@@ -12,6 +13,7 @@ from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.core.versioning import current_standard_version, effective_template_version
+from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
 from app.knowledge_base.index import get_index
 from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, extract_text
@@ -54,6 +56,8 @@ async def add_template_version(
         raise NotFoundError("Template not found")
     if any(v.version == body.version for v in t.versions):
         raise ConflictError("Version already exists; template versions are immutable")
+    if body.scoring_weights and (unknown := sorted(set(body.scoring_weights) - set(DEFAULT_WEIGHTS))):
+        raise ValidationFailed(f"Unknown scoring weight keys: {', '.join(unknown)}", details={"allowed": sorted(DEFAULT_WEIGHTS)})
     if body.scoring_weights and any(not 0 <= w <= 1 for w in body.scoring_weights.values()):
         raise ValidationFailed("Each scoring weight must be between 0 and 1", details={"weights": body.scoring_weights})
     if body.scoring_weights and abs(sum(body.scoring_weights.values()) - 1) > 0.01:
@@ -83,7 +87,18 @@ async def add_template_version(
     return S.template(t)
 
 
-_ACTIVE_HTML = re.compile(rb"<\s*(script|iframe|object|embed)\b|<[^>]*\son[a-z]+\s*=|javascript\s*:", re.IGNORECASE)
+_ACTIVE_TAGS = re.compile(
+    r"<\s*(script|iframe|frame|frameset|object|embed|applet|base|form)\b|<[^>]*[\s/\"']on[a-z]+\s*=|<\s*meta[^>]*http-equiv\s*=\s*[\"']?\s*refresh",
+    re.IGNORECASE,
+)
+_ACTIVE_SCHEMES = ("javascript:", "vbscript:", "data:text/html")
+
+
+def _active_content(data: bytes) -> bool:
+    """Catches scripts, handlers, frames, forms, meta refresh and javascript:/data: links, including entity- or tab-encoded ones."""
+    text = html.unescape(html.unescape(data.decode("utf-8", "ignore")))
+    compact = re.sub(r"[\s\x00-\x1f]+", "", text).lower()
+    return bool(_ACTIVE_TAGS.search(text)) or any(s in compact for s in _ACTIVE_SCHEMES)
 
 
 @router.get("/standards")
@@ -167,8 +182,10 @@ async def upload_standard_document(
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext not in SUPPORTED_FORMATS:
         raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
-    if ext in ("html", "htm") and _ACTIVE_HTML.search(data):
-        raise ValidationFailed("HTML standards cannot contain scripts, embedded objects, event handlers or javascript: links; remove them and upload again")
+    if ext in ("html", "htm", "md") and _active_content(data):
+        raise ValidationFailed(
+            "Standards cannot contain scripts, frames, forms, event handlers, meta refresh or javascript:/data: links; remove them and upload again"
+        )
     scan_status, scan_message = await get_scanner().scan(data, fname)
     if scan_status == "infected":
         await audit(db, p.email, "standard.document_rejected", "standard", s.id, {"file_name": fname, "scan_message": scan_message})
@@ -265,6 +282,8 @@ async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depen
     await audit(db, p.email, "standard.updated", "standard", s.id, body)
     await db.commit()
     await db.refresh(s)
+    for v in s.versions:
+        get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content)
     return S.standard(s)
 
 

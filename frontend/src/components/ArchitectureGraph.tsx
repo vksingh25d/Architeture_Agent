@@ -10,16 +10,16 @@ const LAYER_COLOR: Record<string, string> = {
   security: '#dc2626', identity: '#ea580c', operations: '#64748b', ai: '#9333ea', external: '#475569', unknown: '#94a3b8',
 };
 
-export type GraphFinding = { id: string; title: string; severity: string; evaluation_status: string; evaluation_method: string; component_keys: string[] };
+export type GraphFinding = { id: string; title: string; severity: string; evaluation_status: string; evaluation_method: string; component_keys: string[]; remediation_status?: string; rule_id?: string | null };
 type Risk = 'critical' | 'flow' | 'gap';
 const RISK_BORDER: Record<Risk, string> = { critical: '3px solid #d32f2f', flow: '2px dashed #ed6c02', gap: '2px solid #f9a825' };
 const RISK_LABEL: Record<Risk, string> = { critical: 'critical gap', flow: 'missing or unsafe connection', gap: 'other open gap' };
 const OPEN = ['non_compliant', 'partially_compliant'];
 
 function riskOf(id: string, findings: GraphFinding[], highlight: string[]): Risk | null {
-  const open = findings.filter((f) => f.component_keys.includes(id) && OPEN.includes(f.evaluation_status));
+  const open = findings.filter((f) => f.component_keys.includes(id) && OPEN.includes(f.evaluation_status) && !['waived', 'resolved'].includes(f.remediation_status ?? ''));
   if (open.some((f) => f.severity === 'critical') || highlight.includes(id)) return 'critical';
-  if (open.some((f) => f.evaluation_method === 'graph')) return 'flow';
+  if (open.some((f) => f.evaluation_method === 'graph' && !/GRAPH-003|single point/i.test(`${f.rule_id ?? ''} ${f.title}`))) return 'flow';
   return open.length ? 'gap' : null;
 }
 
@@ -42,7 +42,7 @@ export default function ArchitectureGraph({ model, findings = [], highlight = []
             <Box sx={{ textAlign: 'left' }}>
               <Typography variant="caption" sx={{ color: LAYER_COLOR[layer], fontWeight: 700, textTransform: 'uppercase' }}>{c.type.replace(/_/g, ' ')}</Typography>
               <Typography variant="body2" fontWeight={600} sx={{ lineHeight: 1.2 }}>{c.name}</Typography>
-              <Typography variant="caption" color="text.secondary">{Math.round(c.confidence * 100)}% · {c.id}</Typography>
+              <Typography variant="caption" color="text.secondary">{Math.round(c.confidence * 100)}% · {c.id}{findings.some((f) => f.component_keys.includes(c.id) && f.remediation_status === 'waived') ? ' · has waived findings' : ''}</Typography>
             </Box>
           ),
         },

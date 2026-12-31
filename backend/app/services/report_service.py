@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 from xml.sax.saxutils import escape
 
 from jinja2 import Environment, select_autoescape
@@ -53,14 +54,25 @@ def _component_names(keys: list | None, report: dict) -> str:
     return ", ".join(f"{comps[k]} ({k})" if comps.get(k) else str(k) for k in keys or [])
 
 
-def _pdf_evidence(f: dict) -> str:
+def _cites_other_standard(e, standard_id: str | None) -> bool:
+    """A partial-evidence finding should not print another standard's text as its own evidence."""
+    ref = str(e.get("reference") or "") if isinstance(e, dict) else ""
+    m = re.match(r"([A-Z]{2,6}-\d{2,4})\b", ref)
+    return bool(m) and m.group(1) != standard_id and not ref.startswith("COMP-")
+
+
+def _pdf_evidence(f: dict, report: dict | None = None) -> str:
     """At most two short evidence lines, preferring the finding's own standard and skipping text that repeats the finding."""
     items = f.get("evidence") or []
     items = items if isinstance(items, list) else [items]
     own = [e for e in items if isinstance(e, dict) and f.get("standard_id") and str(e.get("reference") or "").startswith(f["standard_id"])]
     repeats = {(f.get("description") or "").strip(), (f.get("title") or "").strip()}
     out: list[str] = []
-    found = [e for e in items if e not in own]
+    found = [e for e in items if e not in own and not _cites_other_standard(e, f.get("standard_id"))]
+    comps = [e for e in found if isinstance(e, dict) and re.fullmatch(r"COMP-\d+", str(e.get("reference") or "")) and not e.get("excerpt")]
+    found = [e for e in found if e not in comps]
+    if comps:
+        found.append("Components: " + _component_names([e["reference"] for e in comps], report or {}))
     for e in [*found, *own]:
         t = _text(e).strip()
         if t and t not in repeats and t not in out:
@@ -374,7 +386,7 @@ def to_pdf(report: dict) -> bytes:
             Paragraph(_label(f["severity"]), small),
             Paragraph(f"<b>{escape(f['title'])}</b><br/>{escape(f.get('description') or '')}", small),
             Paragraph(
-                escape(_pdf_evidence(f) or "–")
+                escape(_pdf_evidence(f, report) or "–")
                 + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
                 small,
             ),

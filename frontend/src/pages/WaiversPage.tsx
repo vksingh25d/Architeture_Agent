@@ -18,7 +18,7 @@ export default function WaiversPage() {
     <Box>
       <PageHeader title="Waivers and exceptions" subtitle="Time-bound acceptance of a known gap, with an owner and compensating controls"
         actions={<TextField select size="small" label="Status" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 160 }}>
-          <MenuItem value="">All</MenuItem>{['requested', 'approved', 'rejected', 'expired'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+          <MenuItem value="">All</MenuItem>{['requested', 'approved', 'rejected', 'expired', 'closed'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
         </TextField>} />
       {isLoading && <Loading />}
       <ErrorAlert error={error} />

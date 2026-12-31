@@ -8,7 +8,7 @@ export default function EvaluationsPage() {
   const [page, setPage] = useState(0);
   const [status, setStatus] = useState('');
   const [params, setParams] = useSearchParams();
-  const drill = Object.fromEntries(['outcome', 'gap', 'gap_domain', 'month', 'risk'].flatMap((k) => (params.get(k) ? [[k, params.get(k) as string]] : [])));
+  const drill = Object.fromEntries(['outcome', 'gap', 'gap_domain', 'month', 'risk', 'business_domain'].flatMap((k) => (params.get(k) ? [[k, params.get(k) as string]] : [])));
   const { data, isLoading, error } = useEvaluations({ page: page + 1, page_size: 20, status, ...drill });
   const nav = useNavigate();
   return (

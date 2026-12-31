@@ -1,3 +1,5 @@
+import re
+
 from app.agents.base import SpecialistAgent
 from app.schemas.agent import AgentFinding, Evidence
 from app.schemas.canonical import CanonicalArchitecture
@@ -57,8 +59,8 @@ class TemplateComplianceAgent(SpecialistAgent):
         for i, rel in enumerate(tv.get("expected_relationships", []), start=1):
             src, dst = str(rel.get("from", "")).lower(), str(rel.get("to", "")).lower()
             proto = str(rel.get("protocol") or "").lower()
-            hits = [c for c in model.connections if src in names.get(c.source, "") and dst in names.get(c.target, "")]
-            ok = bool(hits) and (not proto or any(proto in f"{c.protocol or ''} {c.label or ''}".lower() for c in hits))
+            hits = [c for c in model.connections if _names_match(src, names.get(c.source, "")) and _names_match(dst, names.get(c.target, ""))]
+            ok = bool(hits) and (not proto or any(_names_match(proto, f"{c.protocol or ''} {c.label or ''}".lower()) for c in hits))
             label = f"{rel.get('from')} -> {rel.get('to')}" + (f" [{rel['protocol']}]" if rel.get("protocol") else "")
             findings.append(
                 AgentFinding(
@@ -102,7 +104,8 @@ class TemplateComplianceAgent(SpecialistAgent):
                     finding_id="TPL-X01",
                     domain="template",
                     title="Unrecognized diagram elements need clarification",
-                    description=f"{len(model.clarifications)} element(s) could not be classified: {', '.join(model.unknown_elements[:5])}.",
+                    description=f"{len(model.clarifications)} element(s) need clarification: "
+                    + "; ".join(getattr(q, "question", "") or str(q.element_ref) for q in model.clarifications[:5]),
                     severity="low",
                     status="requires_review",
                     method="template",
@@ -191,3 +194,8 @@ SPECIALISTS = [
     CostOptimizationAgent(),
 ]
 BY_CODE = {a.code: a for a in SPECIALISTS}
+
+
+def _names_match(term: str, text: str) -> bool:
+    """ "API Management" matches "Azure API Management"; a fragment such as "v" or "man" matches nothing."""
+    return len(term.strip()) >= 2 and re.search(rf"(?<![\w-]){re.escape(term.strip())}(?![\w-])", text) is not None

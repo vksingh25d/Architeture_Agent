@@ -47,7 +47,7 @@ export default function ComparePage() {
               </ResponsiveContainer>
             </Section>
           </Grid>
-          {[['Resolved in B', data.resolved, 'success'], ['New gaps in B', data.new_gaps, 'error'], ['Still open', data.persisting, 'warning'], ['Waived in B', (data as { waived?: { b?: string[] } }).waived?.b ?? [], 'info']].map(([title, items, color]) => (
+          {[['Resolved in B', data.resolved, 'success'], ['New gaps in B', data.new_gaps, 'error'], ['Still open', data.persisting, 'warning'], ['Waived in A', (data as { waived?: { a?: string[] } }).waived?.a ?? [], 'info'], ['Waived in B', (data as { waived?: { b?: string[] } }).waived?.b ?? [], 'info']].map(([title, items, color]) => (
             <Grid key={title as string} size={{ xs: 12, md: 3 }}>
               <Section title={`${title} (${(items as string[]).length})`}>
                 <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
