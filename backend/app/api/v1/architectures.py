@@ -18,7 +18,7 @@ from app.integrations.malware import get_scanner
 from app.integrations.storage import get_storage, sha256
 from app.models.base import utcnow
 from app.models.entities import Architecture, ArchitectureDocument, AuditLog, Evaluation
-from app.schemas.api import ArchitectureCreate, ArchitectureUpdate
+from app.schemas.api import ArchitectureCreate, ArchitectureUpdate, ClarificationAnswer
 from app.services.audit import audit
 from app.services.evaluation_service import new_reference
 
@@ -117,6 +117,28 @@ async def delete_architecture(architecture_id: str, db: AsyncSession = Depends(g
     arch.is_deleted, arch.deleted_date, arch.modified_by = True, utcnow(), p.email
     await audit(db, p.email, "architecture.deleted", "architecture", arch.id)
     await db.commit()
+
+
+@router.put("/{architecture_id}/clarifications")
+async def answer_clarification(
+    architecture_id: str, body: ClarificationAnswer, request: Request, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:write"))
+):
+    """An architect's answer (technology and role) for an element the extractor could not classify; the next evaluation applies it. An empty answer clears it."""
+    arch = await _get(db, architecture_id)
+    _ensure_can_modify(arch, p)
+    element = body.element.strip()
+    answers = dict(arch.clarification_answers or {})
+    if body.answer.strip():
+        answers[element.lower()] = {"element": element, "answer": body.answer.strip(), "answered_by": p.email, "answered_at": utcnow().isoformat()}
+    else:
+        answers.pop(element.lower(), None)
+    arch.clarification_answers = answers
+    arch.modified_by = p.email
+    await audit(
+        db, p.email, "architecture.clarification_answered", "architecture", arch.id, {"element": element}, request.client.host if request.client else None
+    )
+    await db.commit()
+    return S.architecture(await _get(db, architecture_id))
 
 
 @router.post("/{architecture_id}/documents", status_code=201)

@@ -58,6 +58,9 @@ async def add_template_version(
     if any(v.version == body.version for v in t.versions):
         raise ConflictError("Version already exists; template versions are immutable")
     if body.scoring_weights:
+        keys = [str(k).strip().lower() for k in body.scoring_weights]
+        if dups := sorted({k for k in keys if keys.count(k) > 1}):
+            raise ValidationFailed(f"Duplicate scoring weight keys (keys ignore case): {', '.join(dups)}", details={"duplicates": dups})
         body.scoring_weights = {str(k).strip().lower(): v for k, v in body.scoring_weights.items()}
     if body.scoring_weights and (unknown := sorted(set(body.scoring_weights) - set(DEFAULT_WEIGHTS))):
         raise ValidationFailed(f"Unknown scoring weight keys: {', '.join(unknown)}", details={"allowed": sorted(DEFAULT_WEIGHTS)})

@@ -141,3 +141,8 @@ class UserOut(BaseModel):
     display_name: str
     roles: list[str]
     is_demo: bool
+
+
+class ClarificationAnswer(BaseModel):
+    element: str = Field(min_length=1, max_length=300)
+    answer: str = Field(default="", max_length=500)

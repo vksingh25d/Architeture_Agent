@@ -224,3 +224,22 @@ def flag_missing_connections(model: CanonicalArchitecture) -> None:
                 reason="Isolated components cannot be checked for data-flow, dependency or trust-boundary rules",
             )
         )
+
+
+def apply_answers(model: CanonicalArchitecture, answers: dict) -> CanonicalArchitecture:
+    """Closes the clarifications an architect has answered; an unclassified element is re-classified from the answer's wording."""
+    if not answers:
+        return model
+    names = {c.id: c.name.strip().lower() for c in model.components}
+    answered = {q.element_ref for q in model.clarifications if names.get(q.element_ref, q.element_ref.strip().lower()) in answers}
+    for i, c in enumerate(model.components):
+        if c.id in answered and c.needs_clarification:
+            text = answers[names[c.id]]["answer"]
+            ctype, layer, tech, _ = classify(text)
+            upd = {"needs_clarification": False, "properties": {**c.properties, "clarification": text}}
+            if ctype != "unknown":
+                upd.update(type=ctype, layer=layer, technology=tech)
+            model.components[i] = c.model_copy(update=upd)
+    model.clarifications = [q for q in model.clarifications if q.element_ref not in answered]
+    model.unknown_elements = [u for u in model.unknown_elements if u.strip().lower() not in answers]
+    return model

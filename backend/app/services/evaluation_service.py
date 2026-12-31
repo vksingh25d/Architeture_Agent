@@ -14,7 +14,7 @@ from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
 from app.core.versioning import current_standard_version, effective_template_version
-from app.document_processing.extractor import extract_raw, flag_missing_connections, merge, normalize
+from app.document_processing.extractor import apply_answers, extract_raw, flag_missing_connections, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
 from app.models.base import utcnow
@@ -115,7 +115,7 @@ async def extract_model(db: AsyncSession, architecture: Architecture) -> Canonic
             doc.extraction_status = f"failed: {type(exc).__name__}"
     if not models:
         return CanonicalArchitecture(architecture_id=architecture.reference)
-    return merge(models, architecture.reference)
+    return apply_answers(merge(models, architecture.reference), architecture.clarification_answers or {})
 
 
 async def process_evaluation(evaluation_id: str) -> None:

@@ -8,8 +8,8 @@ import { Controller, useForm } from 'react-hook-form';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, Cell, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { z } from 'zod';
-import { api } from '../api/client';
-import { useApiMutation, useEvaluation, useFinding, useFindings } from '../api/hooks';
+import { api, errorMessage } from '../api/client';
+import { useApiMutation, useArchitecture, useEvaluation, useFinding, useFindings } from '../api/hooks';
 import type { Evaluation } from '../api/types';
 import ArchitectureGraph from '../components/ArchitectureGraph';
 import { formatItem } from '../utils/format';
@@ -117,10 +117,10 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Coverage and confidence">
           <ResponsiveContainer width="100%" height={300}>
-            <RadarChart data={scores.map((s) => ({ ...s, coverage: s.evidence_coverage == null ? null : Math.round(s.evidence_coverage * 100), confidence: s.agent_confidence == null ? null : Math.round(s.agent_confidence * 100) }))}>
+            <RadarChart data={scores.map((s) => ({ ...s, coverage: Math.round((s.evidence_coverage ?? 0) * 100), coverage_na: s.evidence_coverage == null, confidence: Math.round((s.agent_confidence ?? 0) * 100), confidence_na: s.agent_confidence == null }))}>
               <PolarGrid /><PolarAngleAxis dataKey="label" /><PolarRadiusAxis domain={[0, 100]} />
               <Radar dataKey="coverage" name="Evidence coverage %" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.35} />
-              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip formatter={(v) => (v == null ? '–' : `${v}%`)} />
+              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip formatter={(v, _n, item) => (item?.payload?.[`${String(item?.dataKey)}_na`] ? '–' : `${v}%`)} />
             </RadarChart>
           </ResponsiveContainer>
         </Section>
@@ -335,6 +335,41 @@ function Agents({ ev }: { ev: Evaluation }) {
   );
 }
 
+function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['canonical_model']> }) {
+  const qc = useQueryClient();
+  const { data: arch } = useArchitecture(ev.architecture_id);
+  const answers = (arch as { clarification_answers?: Record<string, { answer: string }> } | undefined)?.clarification_answers ?? {};
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [error, setError] = useState<unknown>(null);
+  const keyOf = (ref: string) => (m.components.find((c) => c.id === ref)?.name ?? ref).trim();
+  const save = async (ref: string) => {
+    try {
+      await api.put(`/architectures/${ev.architecture_id}/clarifications`, { element: keyOf(ref), answer: draft[ref] ?? answers[keyOf(ref).toLowerCase()]?.answer ?? '' });
+      setError(null);
+      qc.invalidateQueries();
+    } catch (e) { setError(e); }
+  };
+  return (
+    <Section title={`Clarifications needed (${m.clarifications.length})`}>
+      {m.clarifications.map((c, i) => {
+        const saved = answers[keyOf(c.element_ref).toLowerCase()];
+        return (
+          <Alert key={i} severity={saved ? 'success' : 'warning'} sx={{ mb: 1 }}>
+            <Typography variant="body2">{c.question}</Typography>
+            {saved && <Typography variant="caption" display="block">Answered: {saved.answer}. Re-run the evaluation to apply it.</Typography>}
+            <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+              <TextField size="small" label="Technology and role" value={draft[c.element_ref] ?? saved?.answer ?? ''} onChange={(e) => setDraft({ ...draft, [c.element_ref]: e.target.value })} sx={{ minWidth: 280 }} />
+              <Button size="small" variant="outlined" onClick={() => save(c.element_ref)}>Save answer</Button>
+            </Stack>
+          </Alert>
+        );
+      })}
+      {error != null && <Alert severity="error">{errorMessage(error)}</Alert>}
+      {!m.clarifications.length && <Typography variant="body2" color="text.secondary">None. Every element was classified.</Typography>}
+    </Section>
+  );
+}
+
 function Model({ ev }: { ev: Evaluation }) {
   const m = ev.canonical_model;
   const { data } = useFindings(ev.id, { page: 1, page_size: 100 });
@@ -364,10 +399,7 @@ function Model({ ev }: { ev: Evaluation }) {
           <Section title="Zones and trust boundaries">
             {[...m.deployment_zones, ...m.trust_boundaries].map((b) => <Typography key={b.id} variant="body2">{b.name} ({humanize(b.kind)}): {b.component_ids.length} components</Typography>)}
           </Section>
-          <Section title={`Clarifications needed (${m.clarifications.length})`}>
-            {m.clarifications.map((c, i) => <Alert key={i} severity="warning" sx={{ mb: 1 }}>{c.question}</Alert>)}
-            {!m.clarifications.length && <Typography variant="body2" color="text.secondary">None. Every element was classified.</Typography>}
-          </Section>
+          <Clarifications ev={ev} m={m} />
           {ev.graph_stats && <Section title="Graph statistics"><Box component="pre" sx={{ m: 0, fontSize: 12 }}>{JSON.stringify(ev.graph_stats, null, 2)}</Box></Section>}
         </Stack>
       </Grid>

@@ -169,7 +169,8 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
   const badRel = lines(form.expected_relationships).length !== parseRelationships(form.expected_relationships).length;
   const weights = parseWeights(form.scoring_weights);
   const wsum = Object.values(weights).reduce((a, b) => a + b, 0);
-  const weightsOk = lines(form.scoring_weights).length === Object.keys(weights).length && (!Object.keys(weights).length || Math.abs(wsum - 1) < 0.011);
+  const dupKeys = Object.keys(weights).map((k) => k.toLowerCase()).filter((k, i, a) => a.indexOf(k) !== i);
+  const weightsOk = !dupKeys.length && lines(form.scoring_weights).length === Object.keys(weights).length && (!Object.keys(weights).length || Math.abs(wsum - 1) < 0.011);
   const [error, setError] = useState<unknown>(null);
   const rangeOk = !form.effective_to || form.effective_to >= form.effective_from;
   async function submit() {
@@ -215,7 +216,7 @@ function VersionDialog({ template, onClose }: { template: Template; onClose: () 
           {field('mandatory_views', 'Mandatory views', 'One per line: view name, then optional keywords, e.g. Network view, vnet, subnet')}
           {field('required_components', 'Required components', 'One per line as type: label, e.g. identity: Identity provider')}
           {field('expected_relationships', 'Expected relationships', badRel ? 'Use: from -> to [PROTOCOL]' : 'One per line, e.g. user -> gateway [HTTPS]', badRel)}
-          {field('scoring_weights', 'Scoring weights', weightsOk ? 'One per line as domain = weight; weights add up to 1' : `Use domain = number; weights add up to ${wsum.toFixed(2)}, not 1`, !weightsOk)}
+          {field('scoring_weights', 'Scoring weights', weightsOk ? 'One per line as domain = weight; weights add up to 1' : (dupKeys.length ? `Each domain once (names ignore case): ${dupKeys.join(', ')}` : `Use domain = number; weights add up to ${wsum.toFixed(2)}, not 1`), !weightsOk)}
           <Typography variant="caption" color="text.secondary">Fields start from the current version. An open-ended earlier version is closed the day before this one starts.</Typography>
         </Stack>
       </DialogContent>

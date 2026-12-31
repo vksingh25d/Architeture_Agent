@@ -42,6 +42,7 @@ def architecture(a: Architecture) -> dict:
     return {
         "id": a.id,
         "reference": a.reference,
+        "clarification_answers": a.clarification_answers or {},
         "name": a.name,
         "description": a.description,
         "domain": a.domain,

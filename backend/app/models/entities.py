@@ -75,6 +75,7 @@ class Architecture(AuditMixin, SoftDeleteMixin, Base):
     environment: Mapped[str] = mapped_column(String(30), default="dev")
     template_id: Mapped[str | None] = mapped_column(ForeignKey("architecture_templates.id"), nullable=True)
     applicable_standards: Mapped[list] = mapped_column(JSON, default=list)
+    clarification_answers: Mapped[dict] = mapped_column(JSON, default=dict)
     document_version: Mapped[str] = mapped_column(String(30), default="1.0")
     status: Mapped[str] = mapped_column(String(40), default="submitted", index=True)
     latest_score: Mapped[float | None] = mapped_column(Float, nullable=True)
