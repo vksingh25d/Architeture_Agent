@@ -1,6 +1,10 @@
 """Text extraction for standards documents (PDF, DOCX, PPTX, XLSX, Markdown, TXT, HTML)."""
 
+import asyncio
 import io
+import json
+import sys
+from pathlib import Path
 
 SUPPORTED_FORMATS = ("pdf", "docx", "pptx", "xlsx", "html", "htm", "md", "markdown", "txt")
 
@@ -94,3 +98,45 @@ def extract_text(file_name: str, data: bytes) -> tuple[str, str]:
         return ext, data.decode("utf-8", "replace")
     except Exception as e:  # noqa: BLE001 - any parser failure means the file is unreadable
         raise UnreadableDocument(f"The .{ext} file could not be read; it may be corrupt or password-protected.") from e
+
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]
+READ_TIMEOUT_SECONDS = 60.0
+READ_SECONDS_PER_MB = 5.0
+
+
+async def read_standard_document(file_name: str, data: bytes) -> tuple[str, str, int]:
+    """Extracts the text and counts its chunks in a child process, so reading a large document does not hold the server's interpreter
+    while other requests wait. Returns the format, the text and the chunk count."""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "app.knowledge_base.ingest",
+        file_name,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        cwd=_BACKEND_DIR,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(data), READ_TIMEOUT_SECONDS + READ_SECONDS_PER_MB * len(data) / 1_048_576)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise UnreadableDocument("The document took too long to read; split it into smaller documents and upload again.") from None
+    head, _, body = out.partition(b"\n")
+    meta = json.loads(head) if proc.returncode == 0 and head.startswith(b"{") else {"error": "The document could not be read."}
+    if "error" in meta:
+        raise UnreadableDocument(meta["error"])
+    return meta["format"], body.decode("utf-8", "surrogatepass"), meta["chunks"]
+
+
+if __name__ == "__main__":
+    from app.knowledge_base.index import chunk_text
+
+    try:
+        fmt, text = extract_text(sys.argv[1], sys.stdin.buffer.read())
+    except UnreadableDocument as e:
+        sys.stdout.write(json.dumps({"error": str(e)}) + "\n")
+    else:
+        sys.stdout.buffer.write(json.dumps({"format": fmt, "chunks": len(chunk_text(text))}).encode() + b"\n" + text.encode("utf-8", "surrogatepass"))

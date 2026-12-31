@@ -233,15 +233,17 @@ def get_index():
     return _index
 
 
-async def index_standard(standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
+async def index_standard(
+    standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str, chunk_count: int | None = None
+) -> int:
     """Chunking and embedding run in a worker thread so a large standard does not stall other requests; the swap into the index stays on the
-    event loop and touches only that version's chunks. A draft or retired version is only counted, since search never returns it."""
+    event loop and touches only that version's chunks. A draft or retired version is only counted, since search never returns it, and a
+    count the caller already has is kept."""
     index = get_index()
     args = (standard_id, name, domain, version, effective_date, approval_status, content)
     if isinstance(index, LocalHybridIndex):
         if approval_status != SEARCHABLE:
-            count = len(await asyncio.to_thread(chunk_text, content))
             index.replace_chunks(standard_id, version, {})
-            return count
+            return chunk_count if chunk_count is not None else len(await asyncio.to_thread(chunk_text, content))
         return index.replace_chunks(standard_id, version, await asyncio.to_thread(index.build_chunks, *args))
     return await asyncio.to_thread(index.upsert_standard, *args)

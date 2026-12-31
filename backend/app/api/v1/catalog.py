@@ -1,10 +1,9 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
-import asyncio
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import serializers as S
@@ -16,7 +15,7 @@ from app.document_processing.active_content import ScanTooComplex, has_active_co
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
 from app.knowledge_base.index import get_index, index_standard
-from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, extract_text
+from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, read_standard_document
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
 from app.services.audit import audit
@@ -100,12 +99,20 @@ async def list_standards(domain: str | None = None, db: AsyncSession = Depends(g
     return [S.standard(s) for s in (await db.execute(stmt)).scalars()]
 
 
+CONTENT_PREVIEW_CHARS = 100_000
+
+
 @router.get("/standards/{standard_pk}")
 async def get_standard(standard_pk: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
     s = await db.get(Standard, standard_pk)
     if s is None:
         raise NotFoundError("Standard not found")
-    return S.standard(s, with_content=True)
+    shown = current_standard_version(s.versions) or (s.versions[-1] if s.versions else None)
+    preview, length = ("", 0)
+    if shown is not None:
+        text = func.substr(StandardVersion.content, 1, CONTENT_PREVIEW_CHARS)
+        preview, length = (await db.execute(select(text, func.length(StandardVersion.content)).where(StandardVersion.id == shown.id))).one()
+    return {**S.standard(s), "current_content": preview, "current_content_length": length}
 
 
 @router.post("/standards", status_code=201)
@@ -190,12 +197,12 @@ async def upload_standard_document(
     except ValueError:
         raise ValidationFailed("effective_date must be an ISO date (YYYY-MM-DD)") from None
     try:
-        fmt, text = await asyncio.to_thread(extract_text, file.filename or "upload", data)
+        fmt, text, chunk_count = await read_standard_document(file.filename or "upload", data)
     except UnreadableDocument as e:
         raise ValidationFailed(str(e)) from None
     if len(text.strip()) < 20:
         raise ValidationFailed("No extractable text in the document")
-    return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt)
+    return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt, chunk_count)
 
 
 def _no_self_approval(approval_status: str) -> None:
@@ -214,6 +221,7 @@ async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncS
     if v.created_by == p.email:
         raise ForbiddenError("A second standards manager must approve this version; authors cannot approve their own")
     v.approval_status, v.modified_by = "approved", p.email
+    await db.refresh(v, attribute_names=["content"])
     v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
@@ -235,7 +243,8 @@ async def retire_standard_version(standard_pk: str, version_id: str, db: AsyncSe
     if v.approval_status == "retired":
         raise ConflictError(f"Version {v.version} is already retired")
     v.approval_status, v.modified_by = "retired", p.email
-    await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content)
+    await db.refresh(v, attribute_names=["content"])
+    await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content, v.chunk_count)
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -277,11 +286,12 @@ async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depen
     await db.commit()
     await db.refresh(s)
     for v in s.versions:
-        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content)
+        await db.refresh(v, attribute_names=["content"])
+        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content, v.chunk_count)
     return S.standard(s)
 
 
-async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt):
+async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt, chunk_count=None):
     if any(v.version == version for v in s.versions):
         raise ConflictError("Version already exists")
     v = StandardVersion(
@@ -295,7 +305,7 @@ async def _add_version(db, s: Standard, version, content, effective_date, approv
         created_by=p.email,
         modified_by=p.email,
     )
-    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content)
+    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content, chunk_count)
     v.indexed = True
     db.add(v)
     await db.flush()

@@ -81,13 +81,18 @@ export default function StandardsPage() {
                 {v.approval_status === 'draft' && can('standard:manage') && v.created_by !== me && <Button size="small" onClick={() => approve(detail.id, v.id)}>Approve</Button>}
                 {v.approval_status === 'draft' && v.created_by === me && <Typography variant="caption" color="text.secondary">Your draft: a second standards manager approves it</Typography>}
                 {v.approval_status === 'approved' && can('standard:manage') && <Button size="small" color="warning" onClick={() => approve(detail.id, v.id, 'retire')}>Retire</Button>}
-                <Typography variant="body2">effective {v.effective_date} · {v.chunk_count} indexed chunks{v.source_file_name ? ` · ${v.source_file_name}` : ''}</Typography>
+                <Typography variant="body2">effective {v.effective_date} · {v.chunk_count} {v.approval_status === 'approved' ? 'indexed chunks' : v.approval_status === 'retired' ? 'chunks (retired, not searchable)' : 'chunks (not searchable until approved)'}{v.source_file_name ? ` · ${v.source_file_name}` : ''}</Typography>
               </Stack>
             ))}
             <Typography variant="subtitle2" sx={{ mt: 2 }}>{detail.versions.some((v) => v.state === 'current') ? 'Current content' : detail.versions.length > 0 && detail.versions.every((v) => v.approval_status === 'retired') ? 'Latest version content (retired)' : 'Latest version content (not yet effective)'}</Typography>
             {detail.current_content || detail.content
               ? <Box component="pre" sx={{ whiteSpace: 'pre-wrap', bgcolor: 'action.hover', p: 2, borderRadius: 2, fontSize: 13, maxHeight: 480, overflow: 'auto' }}>{detail.current_content || detail.content}</Box>
               : <Alert severity="info">No approved version is effective yet.</Alert>}
+            {detail.current_content && (detail.current_content_length ?? 0) > detail.current_content.length && (
+              <Typography variant="caption" color="text.secondary">
+                Showing the first {detail.current_content.length.toLocaleString()} of {detail.current_content_length!.toLocaleString()} characters.
+              </Typography>
+            )}
           </Box>
         )}
       </Drawer>
@@ -103,8 +108,10 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
   const [effective, setEffective] = useState(new Date().toISOString().slice(0, 10));
   const [status, setStatus] = useState('draft');
   const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
   const qc = useQueryClient();
   async function submit() {
+    setBusy(true);
     const fd = new FormData();
     fd.append('file', file!);
     fd.append('version', version);
@@ -112,11 +119,12 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
     fd.append('approval_status', status);
     try {
       await api.post(`/standards/${standardId}/documents`, fd);
-      qc.invalidateQueries({ queryKey: ['standards'] });
-      qc.invalidateQueries({ queryKey: ['standard', standardId] });
+      await Promise.all([qc.invalidateQueries({ queryKey: ['standards'] }), qc.invalidateQueries({ queryKey: ['standard', standardId] })]);
       onClose();
     } catch (e) {
       setError(e);
+    } finally {
+      setBusy(false);
     }
   }
   return (
@@ -135,7 +143,7 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
           </TextField>
         </Stack>
       </DialogContent>
-      <DialogActions><Button onClick={onClose}>Cancel</Button><Button variant="contained" disabled={!file || !/^\d+\.\d+$/.test(version)} onClick={submit}>Upload and index</Button></DialogActions>
+      <DialogActions><Button onClick={onClose}>Cancel</Button><Button variant="contained" disabled={busy || !file || !/^\d+\.\d+$/.test(version)} onClick={submit}>{busy ? 'Uploading…' : 'Upload and index'}</Button></DialogActions>
     </Dialog>
   );
 }

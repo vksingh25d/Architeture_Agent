@@ -61,7 +61,7 @@ export interface StandardVersion { id: string; version: string; effective_date: 
 export interface Standard {
   id: string; standard_id: string; name: string; description: string | null; domain: string; classification: string; severity: string;
   applicability_conditions: string | null; validation_logic: string | null; effective_date: string; version: string; owner: string | null;
-  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string; current_content?: string;
+  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string; current_content?: string; current_content_length?: number;
 }
 export interface AuditEntry { id: string; timestamp: string; actor: string; action: string; entity_type: string; entity_id: string | null; correlation_id: string | null; details: Record<string, any> | null }
 export interface Agent { id: string; code: string; name: string; domain: string; description: string; weight: number; is_enabled: boolean; version: string; responsibilities: string[] }

@@ -123,3 +123,31 @@ async def test_decoy_charset_labels_are_refused_at_upload(client):
     for i, data in enumerate((X5, X5.replace(b"charset=aa1", DECOYS)), start=1):
         r = await _upload(client, admin, pk, f"7.{i}", "x5.html", data)
         assert r.status_code == 422, r.text[:200]
+
+
+async def test_upload_counts_chunks_and_detail_previews_only_the_shown_version(client, monkeypatch):
+    from app.api.v1 import catalog
+
+    admin, pk = await _standard(client)
+    page = b"<html><body>" + b"".join(b"<p>Rule %d: use TLS 1.2 and private endpoints.</p>" % i for i in range(300)) + b"</body></html>"
+    r = await _upload(client, admin, pk, "7.9", "big.html", page)
+    assert r.status_code == 201, r.text[:200]
+    added = next(v for v in r.json()["versions"] if v["version"] == "7.9")
+    assert added["chunk_count"] > 1 and "content" not in added
+    listed = (await client.get("/api/v1/standards", headers=admin)).json()
+    assert all("content" not in v and "current_content" not in s for s in listed for v in s["versions"])
+    monkeypatch.setattr(catalog, "CONTENT_PREVIEW_CHARS", 40)
+    detail = (await client.get(f"/api/v1/standards/{pk}", headers=admin)).json()
+    assert len(detail["current_content"]) == 40 < detail["current_content_length"]
+    assert all("content" not in v for v in detail["versions"])
+
+
+async def test_unreadable_upload_is_refused(client):
+    admin, pk = await _standard(client)
+    r = await client.post(
+        f"/api/v1/standards/{pk}/documents",
+        headers=admin,
+        data={"version": "7.8", "effective_date": "2027-01-01"},
+        files={"file": ("broken.pdf", b"%PDF-1.7 not really a pdf", "application/pdf")},
+    )
+    assert r.status_code == 422 and "could not be read" in r.text

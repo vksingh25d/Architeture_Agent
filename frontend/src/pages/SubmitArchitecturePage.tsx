@@ -66,7 +66,7 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
         out.push({ ok: false, text: `${f.name}: ${errorMessage(e)}` });
       }
     }
-    setMessages((m) => [...m, ...out]);
+    setMessages((m) => (out.some((x) => x.ok) ? [...m.filter((x) => x.ok), ...out] : [...m, ...out]));
     setBusy(false);
     onUploaded?.(out.filter((m) => m.ok).length);
   }
