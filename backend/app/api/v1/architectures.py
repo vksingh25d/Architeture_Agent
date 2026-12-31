@@ -1,6 +1,8 @@
+import mimetypes
 import re
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -8,7 +10,7 @@ from app.api import serializers as S
 from app.api.deps import PageParams, page_params, paginate
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.errors import ConflictError, NotFoundError, ValidationFailed
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.document_processing.extractor import detect_format
 from app.document_processing.parsers import DiagramRejected, validate_upload
@@ -30,6 +32,12 @@ async def _get(db: AsyncSession, architecture_id: str) -> Architecture:
     if arch is None or arch.is_deleted:
         raise NotFoundError("Architecture not found")
     return arch
+
+
+def _ensure_can_modify(arch, p: Principal) -> None:
+    if p.email == arch.created_by or {"Administrator", "Enterprise Architect"} & set(p.roles):
+        return
+    raise ForbiddenError("Only the architecture's submitter, an Enterprise Architect or an Administrator can change it")
 
 
 @router.get("")
@@ -91,6 +99,7 @@ async def update_architecture(
     architecture_id: str, body: ArchitectureUpdate, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:write"))
 ):
     arch = await _get(db, architecture_id)
+    _ensure_can_modify(arch, p)
     changes = body.model_dump(exclude_unset=True)
     for k, v in changes.items():
         setattr(arch, k, v)
@@ -103,6 +112,7 @@ async def update_architecture(
 @router.delete("/{architecture_id}", status_code=204)
 async def delete_architecture(architecture_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:write"))):
     arch = await _get(db, architecture_id)
+    _ensure_can_modify(arch, p)
     arch.is_deleted, arch.deleted_date, arch.modified_by = True, utcnow(), p.email
     await audit(db, p.email, "architecture.deleted", "architecture", arch.id)
     await db.commit()
@@ -119,6 +129,7 @@ async def upload_document(
 ):
     settings = get_settings()
     arch = await _get(db, architecture_id)
+    _ensure_can_modify(arch, p)
     if any(ord(c) < 32 or ord(c) == 127 for c in file.filename or "") or re.search(r"%(0[0-9a-f]|1[0-9a-f]|7f)", file.filename or "", re.I):
         raise ValidationFailed("File names must not contain control characters")
     name = (file.filename or "upload").replace("\\", "/").rsplit("/", 1)[-1][:200]
@@ -183,11 +194,28 @@ async def upload_document(
     return S.document(doc)
 
 
+@router.get("/{architecture_id}/documents/{document_id}/content")
+async def download_document(architecture_id: str, document_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:read"))):
+    doc = await db.get(ArchitectureDocument, document_id)
+    if doc is None or doc.architecture_id != architecture_id or doc.is_deleted or doc.malware_scan_status != "clean":
+        raise NotFoundError("Document not found")
+    data = await get_storage().get(doc.storage_uri)
+    await audit(db, p.email, "document.downloaded", "document", doc.id, {"file_name": doc.file_name})
+    await db.commit()
+    safe = re.sub(r"[^\w.\- ]", "_", doc.file_name)
+    return Response(
+        data,
+        media_type=mimetypes.guess_type(safe)[0] or "application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{safe}"', "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.delete("/{architecture_id}/documents/{document_id}", status_code=204)
 async def delete_document(architecture_id: str, document_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("architecture:write"))):
     doc = await db.get(ArchitectureDocument, document_id)
     if doc is None or doc.architecture_id != architecture_id:
         raise NotFoundError("Document not found")
+    _ensure_can_modify(await _get(db, architecture_id), p)
     doc.is_deleted, doc.deleted_date = True, utcnow()
     await audit(db, p.email, "document.deleted", "document", doc.id)
     await db.commit()

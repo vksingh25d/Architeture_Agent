@@ -1,4 +1,7 @@
-import { Box, Chip, Grid, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import { Box, Chip, Grid, MenuItem, Select, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
+import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { api, errorMessage } from '../api/client';
 import { useAdapters, useDemoUsers } from '../api/hooks';
 import { PageHeader, Section } from '../components/common';
 
@@ -6,6 +9,32 @@ const AZURE: Record<string, string> = {
   storage: 'Azure Blob Storage (managed identity, private endpoint)', queue: 'Azure Service Bus (peek-lock, dead-letter)', llm: 'Azure OpenAI (managed identity, JSON mode)',
   search: 'Azure AI Search (hybrid + semantic ranker)', document_intelligence: 'Azure AI Document Intelligence (prebuilt-layout)', malware_scanning: 'Microsoft Defender for Storage',
 };
+
+const ALL_ROLES = ['Enterprise Architect', 'Solution Architect', 'Security Architect', 'Cloud Architect', 'Data Architect', 'Integration Architect', 'ARB Reviewer', 'Project Team Member', 'Administrator', 'Auditor'];
+
+function RoleEditor({ user }: { user: { email: string; roles: string[] } }) {
+  const qc = useQueryClient();
+  const [error, setError] = useState<string>();
+  async function save(roles: string[]) {
+    setError(undefined);
+    try {
+      await api.put(`/admin/users/${encodeURIComponent(user.email)}/roles`, { roles });
+      await qc.invalidateQueries({ queryKey: ['demo-users'] });
+    } catch (e) {
+      setError(errorMessage(e));
+    }
+  }
+  return (
+    <Box sx={{ mt: 0.5 }}>
+      <Select multiple size="small" fullWidth value={user.roles} inputProps={{ 'aria-label': `Roles for ${user.email}` }}
+        onChange={(e) => save(typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value)}
+        renderValue={(v) => <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.5 }}>{v.map((r) => <Chip key={r} size="small" label={r} />)}</Stack>}>
+        {ALL_ROLES.map((r) => <MenuItem key={r} value={r}>{r}</MenuItem>)}
+      </Select>
+      {error && <Typography color="error" variant="caption" role="alert">{error}</Typography>}
+    </Box>
+  );
+}
 
 export default function AdminPage() {
   const { data } = useAdapters();
@@ -37,7 +66,7 @@ export default function AdminPage() {
               <Box key={u.email} sx={{ py: 1, borderBottom: 1, borderColor: 'divider' }}>
                 <Typography fontWeight={600}>{u.display_name}</Typography>
                 <Typography variant="caption" color="text.secondary">{u.email}</Typography>
-                <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 0.5, mt: 0.5 }}>{u.roles.map((r) => <Chip key={r} size="small" label={r} />)}</Stack>
+                <RoleEditor user={u} />
               </Box>
             ))}
             {!users?.length && <Typography color="text.secondary">Users are managed in Microsoft Entra ID (app roles).</Typography>}

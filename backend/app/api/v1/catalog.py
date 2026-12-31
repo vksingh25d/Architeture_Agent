@@ -105,7 +105,16 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
     data = body.model_dump(exclude={"content"})
     s = Standard(description=body.content.split("\n")[0][:500], created_by=p.email, modified_by=p.email, **data)
     _no_self_approval(body.approval_status)
-    s.versions = [StandardVersion(version=body.version, content=body.content, effective_date=body.effective_date, approval_status=body.approval_status, created_by=p.email, modified_by=p.email)]
+    s.versions = [
+        StandardVersion(
+            version=body.version,
+            content=body.content,
+            effective_date=body.effective_date,
+            approval_status=body.approval_status,
+            created_by=p.email,
+            modified_by=p.email,
+        )
+    ]
     db.add(s)
     await db.flush()
     s.versions[0].chunk_count = get_index().upsert_standard(

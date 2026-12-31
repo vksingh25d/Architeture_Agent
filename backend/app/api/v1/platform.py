@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from decimal import ROUND_HALF_UP, Decimal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,14 +12,14 @@ from app.api import serializers as S
 from app.api.deps import PageParams, page_params, paginate
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.errors import AppError, NotFoundError
-from app.core.security import Principal, get_principal, issue_demo_token, require
+from app.core.errors import AppError, NotFoundError, ValidationFailed
+from app.core.security import ROLES, Principal, get_principal, issue_demo_token, require
 from app.integrations.document_intelligence import get_document_intelligence
 from app.integrations.llm import get_llm
 from app.integrations.malware import get_scanner
 from app.integrations.storage import get_storage
 from app.knowledge_base.index import get_index
-from app.models.entities import AgentExecution, Architecture, AuditLog, Evaluation, EvaluationScore, Finding, Notification, User
+from app.models.entities import AgentExecution, Architecture, AuditLog, Evaluation, EvaluationScore, Finding, Notification, Role, User
 from app.orchestration.queue import get_queue
 from app.services import report_service as R
 from app.services.audit import audit
@@ -35,15 +35,39 @@ async def demo_users(db: AsyncSession = Depends(get_db)):
     return [{"email": u.email, "display_name": u.display_name, "roles": [r.name for r in u.roles]} for u in users]
 
 
+@router.put("/admin/users/{email}/roles", tags=["admin"])
+async def set_user_roles(email: str, body: dict, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("admin"))):
+    roles = body.get("roles")
+    if not isinstance(roles, list) or not roles or any(r not in ROLES for r in roles):
+        raise ValidationFailed("Pick at least one role", details={"allowed": ROLES})
+    user = (await db.execute(select(User).where(User.email == email, User.is_deleted.is_(False)))).scalar_one_or_none()
+    if user is None:
+        raise NotFoundError("User not found")
+    if user.email == p.email and "Administrator" not in roles:
+        raise ValidationFailed("You cannot remove your own Administrator role")
+    found = (await db.execute(select(Role).where(Role.name.in_(roles)))).scalars().all()
+    if len(found) != len(set(roles)):
+        raise ValidationFailed("Unknown role", details={"allowed": ROLES})
+    before = [r.name for r in user.roles]
+    user.roles = list(found)
+    user.modified_by = p.email
+    await audit(db, p.email, "user.roles_changed", "user", user.id, {"email": user.email, "before": before, "after": sorted(roles)})
+    await db.commit()
+    return {"email": user.email, "display_name": user.display_name, "roles": [r.name for r in found]}
+
+
 @router.post("/auth/demo-login", tags=["auth"])
-async def demo_login(body: dict, db: AsyncSession = Depends(get_db)):
+async def demo_login(body: dict, request: Request, db: AsyncSession = Depends(get_db)):
     if get_settings().auth_mode != "demo":
         raise AppError("Demo login is disabled; sign in with Microsoft Entra ID")
     user = (await db.execute(select(User).where(User.email == body.get("email"), User.is_demo.is_(True)))).scalar_one_or_none()
+    ip = request.client.host if request.client else None
     if user is None:
+        await audit(db, str(body.get("email") or "anonymous")[:200], "auth.failed", "user", None, {"reason": "Unknown demo user"}, ip=ip)
+        await db.commit()
         raise NotFoundError("Unknown demo user")
     roles = [r.name for r in user.roles]
-    await audit(db, user.email, "auth.demo_login", "user", user.id)
+    await audit(db, user.email, "auth.demo_login", "user", user.id, ip=ip)
     await db.commit()
     return {
         "access_token": issue_demo_token(user.id, user.email, user.display_name, roles),

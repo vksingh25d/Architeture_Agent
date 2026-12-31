@@ -87,3 +87,34 @@ def test_arrow_labels_are_not_components_and_ocr_edges_resolve():
     d = text_to_diagram("Orders API (Container Apps) -> Azure SQL [TLS 1.2]", "ocr")
     edges_from_text_lines(d)
     assert [e.label for e in d.edges] == ["TLS 1.2"]
+
+
+@pytest.mark.asyncio
+async def test_ownership_download_role_admin_and_denied_audit(client):
+    ea = await _headers(client)
+    sa = await _headers(client, "solution.architect@demo.local")
+    admin = await _headers(client, "admin@demo.local")
+    arch = (
+        await client.post("/api/v1/architectures", json={"name": "Owned by the EA lead", "domain": "R&D", "architecture_type": "solution"}, headers=ea)
+    ).json()
+    r = await client.patch(f"/api/v1/architectures/{arch['id']}", json={"description": "not mine"}, headers=sa)
+    assert r.status_code == 403
+    up = await client.post(f"/api/v1/architectures/{arch['id']}/documents", files={"file": ("own.drawio", DRAWIO, "application/xml")}, headers=ea)
+    assert up.status_code == 201
+    dl = await client.get(f"/api/v1/architectures/{arch['id']}/documents/{up.json()['id']}/content", headers=sa)
+    assert dl.status_code == 200 and dl.content == DRAWIO and "attachment" in dl.headers["content-disposition"]
+
+    url = "/api/v1/admin/users/auditor@demo.local/roles"
+    assert (await client.put(url, json={"roles": ["Auditor", "ARB Reviewer"]}, headers=sa)).status_code == 403
+    r = await client.put(url, json={"roles": ["Auditor", "ARB Reviewer"]}, headers=admin)
+    assert r.status_code == 200 and set(r.json()["roles"]) == {"Auditor", "ARB Reviewer"}
+    me = (await client.get("/api/v1/auth/me", headers=await _headers(client, "auditor@demo.local"))).json()
+    assert "approval:decide" in me["permissions"]
+    assert (await client.put(url, json={"roles": ["Auditor"]}, headers=admin)).status_code == 200
+    assert (await client.put("/api/v1/admin/users/admin@demo.local/roles", json={"roles": ["Auditor"]}, headers=admin)).status_code == 422
+
+    await client.post("/api/v1/auth/demo-login", json={"email": "nobody@demo.local"})
+    logs = (await client.get("/api/v1/audit-logs", params={"actor": "nobody@demo.local"}, headers=admin)).json()["items"]
+    assert any(e["action"] == "auth.failed" for e in logs)
+    logs = (await client.get("/api/v1/audit-logs", params={"actor": "solution.architect@demo.local"}, headers=admin)).json()["items"]
+    assert any(e["action"] == "access.denied" for e in logs)

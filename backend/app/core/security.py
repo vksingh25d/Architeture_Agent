@@ -150,6 +150,7 @@ async def get_principal(
             raise AuthError("Invalid or expired token")
         principal = Principal(user_id=user.id, email=user.email, name=user.display_name, roles=[r.name for r in user.roles], is_demo=True)
     request.state.principal = principal
+    request.state.actor = principal.email
     return principal
 
 

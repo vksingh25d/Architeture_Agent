@@ -6,6 +6,16 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import { useArchitecture } from '../api/hooks';
 import { DemoChip, ErrorAlert, Loading, PageHeader, ScoreGauge, Section, StatusChip, fmtDate, humanize } from '../components/common';
+
+async function downloadDocument(architectureId: string, documentId: string, name: string) {
+  const { data } = await api.get<Blob>(`/architectures/${architectureId}/documents/${documentId}/content`, { responseType: 'blob' });
+  const url = URL.createObjectURL(data);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(url);
+}
 import { useAuth } from '../store/auth';
 import { DocumentUpload } from './SubmitArchitecturePage';
 
@@ -60,12 +70,13 @@ export default function ArchitectureDetailPage() {
           <Stack spacing={2}>
             <Section title="Diagrams and documents" action={<CloudUpload color="action" />}>
               <Table size="small" aria-label="Documents">
-                <TableHead><TableRow><TableCell>File</TableCell><TableCell>Format</TableCell><TableCell align="right">Size</TableCell><TableCell>Version</TableCell><TableCell>Malware scan</TableCell><TableCell>Uploaded</TableCell></TableRow></TableHead>
+                <TableHead><TableRow><TableCell>File</TableCell><TableCell>Format</TableCell><TableCell align="right">Size</TableCell><TableCell>Version</TableCell><TableCell>Malware scan</TableCell><TableCell>Uploaded</TableCell><TableCell /></TableRow></TableHead>
                 <TableBody>
                   {a.documents.map((d) => (
                     <TableRow key={d.id}>
                       <TableCell>{d.file_name}</TableCell><TableCell>{d.file_format}</TableCell><TableCell align="right">{(d.size_bytes / 1024).toFixed(1)} KB</TableCell>
                       <TableCell>{d.version}</TableCell><TableCell><StatusChip status={d.malware_scan_status} /></TableCell><TableCell>{fmtDate(d.uploaded_at)}</TableCell>
+                      <TableCell>{d.malware_scan_status === 'clean' && <Button size="small" onClick={() => downloadDocument(a.id, d.id, d.file_name)}>Download</Button>}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

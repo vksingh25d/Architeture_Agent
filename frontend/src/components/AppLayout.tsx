@@ -29,7 +29,7 @@ const NAV: { group: string; items: Item[] }[] = [
   {
     group: 'Governance',
     items: [
-      { to: '/reviews', label: 'ARB reviews', icon: <Gavel /> },
+      { to: '/reviews', label: 'ARB reviews', icon: <Gavel />, perm: 'approval:decide' },
       { to: '/waivers', label: 'Waivers', icon: <VerifiedUser /> },
       { to: '/reports', label: 'Reports', icon: <Description /> },
       { to: '/audit', label: 'Audit trail', icon: <History />, perm: 'audit:read' },
@@ -45,7 +45,7 @@ const NAV: { group: string; items: Item[] }[] = [
       { to: '/agents', label: 'Agents', icon: <SmartToy /> },
     ],
   },
-  { group: 'System', items: [{ to: '/admin', label: 'Administration', icon: <Settings /> }, { to: '/help', label: 'User guide', icon: <HelpOutline /> }] },
+  { group: 'System', items: [{ to: '/admin', label: 'Administration', icon: <Settings />, perm: 'admin' }, { to: '/help', label: 'User guide', icon: <HelpOutline /> }] },
 ];
 
 export default function AppLayout() {
