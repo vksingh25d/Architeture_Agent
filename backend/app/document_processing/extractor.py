@@ -202,8 +202,10 @@ def merge(models: list[CanonicalArchitecture], architecture_id: str) -> Canonica
     return CanonicalArchitecture.model_validate(merged.model_dump())
 
 
-def flag_missing_connections(model: CanonicalArchitecture) -> None:
-    """A multi-component model with no flows cannot be graph-checked, so ask instead of scoring silently."""
+def flag_missing_connections(model: CanonicalArchitecture, answers: dict | None = None) -> None:
+    """A multi-component model with no flows cannot be graph-checked, so ask instead of scoring silently. An answer about an isolated
+    component that names another component adds that flow; otherwise the question stays and says what is missing."""
+    answers = answers or {}
     if len(model.components) > 1 and not model.connections:
         model.clarifications.append(
             Clarification(
@@ -216,20 +218,99 @@ def flag_missing_connections(model: CanonicalArchitecture) -> None:
     linked = {c.source for c in model.connections} | {c.target for c in model.connections}
     isolated = [c for c in model.components if c.id not in linked]
     if model.connections and isolated:
+        _flows_from_answers(model, isolated, answers)
+        linked = {c.source for c in model.connections} | {c.target for c in model.connections}
+        isolated = [c for c in model.components if c.id not in linked]
+    if model.connections and isolated:
+        saved = answers.get(isolated[0].name.strip().lower(), {}).get("answer")
+        note = _NO_FLOW.format(answer=saved) if saved else ""
         names = ", ".join(c.name for c in isolated[:8]) + (" and others" if len(isolated) > 8 else "")
         model.clarifications.append(
             Clarification(
                 element_ref=isolated[0].id,
-                question=f"How do {names} connect to the rest of the architecture? No flows to or from them were read.",
+                question=f"How do {names} connect to the rest of the architecture? No flows to or from them were read.{note}",
                 reason="Isolated components cannot be checked for data-flow, dependency or trust-boundary rules",
             )
         )
 
 
 def apply_answers(model: CanonicalArchitecture, answers: dict) -> CanonicalArchitecture:
-    """Closes the clarifications an architect has answered; an unclassified element is re-classified from the answer's wording."""
+    """Closes the clarifications an architect has answered. An unclassified element is re-classified from the answer's wording; an answer that
+    names no recognisable technology leaves the question open and says so."""
     if not answers:
         return model
+    names = {c.id: c.name.strip().lower() for c in model.components}
+    answered = {q.element_ref for q in model.clarifications if names.get(q.element_ref, q.element_ref.strip().lower()) in answers}
+    unresolved: set[str] = set()
+    for i, c in enumerate(model.components):
+        if c.id in answered and c.needs_clarification:
+            text = answers[names[c.id]]["answer"]
+            ctype, layer, tech, _ = classify(text)
+            if ctype == "unknown":
+                unresolved.add(c.id)
+                continue
+            upd = {"needs_clarification": False, "type": ctype, "layer": layer, "technology": tech, "properties": {**c.properties, "clarification": text}}
+            model.components[i] = c.model_copy(update=upd)
+    model.clarifications = [
+        q.model_copy(update={"question": f"{q.question} {_UNCLASSIFIED.format(answer=answers[names[q.element_ref]]['answer'])}"})
+        if q.element_ref in unresolved
+        else q
+        for q in model.clarifications
+        if q.element_ref not in answered - unresolved
+    ]
+    still_unknown = {names[r] for r in unresolved}
+    model.unknown_elements = [u for u in model.unknown_elements if u.strip().lower() not in answers or u.strip().lower() in still_unknown]
+    return model
+
+
+_UNCLASSIFIED = (
+    'The saved answer ("{answer}") does not name a technology, so the element is still unclassified; '
+    'name the product or service and its role, for example "Azure SQL Database for reports".'
+)
+_NO_FLOW = (
+    ' The saved answer ("{answer}") names no other component of this diagram, so no flow was added; name the component it exchanges data '
+    'with, for example "receives HTTPS requests from <component>", or add the flow to the diagram and upload it again.'
+)
+
+
+def _mentioned(text: str, components: list) -> list:
+    """Components named in free text, whole names only, longest first so "Inventory VM Service" wins over "Inventory VM"."""
+    found, taken = [], []
+    for c in sorted(components, key=lambda c: -len(c.name)):
+        for m in re.finditer(rf"(?<!\w){re.escape(c.name.strip())}(?!\w)", text, re.I):
+            if not any(m.start() < e and s < m.end() for s, e in taken):
+                taken.append((m.start(), m.end()))
+                found.append(c)
+                break
+    return found
+
+
+def _flows_from_answers(model: CanonicalArchitecture, isolated: list, answers: dict) -> None:
+    """An answer about an isolated component that names another component of the diagram becomes a flow between them; "from X" means X sends."""
+    pairs = {(c.source, c.target) for c in model.connections}
+    for owner in isolated:
+        text = answers.get(owner.name.strip().lower(), {}).get("answer", "")
+        mentioned = _mentioned(text, model.components) if text else []
+        subjects = [c for c in mentioned if c in isolated] or [owner]
+        for subject in subjects:
+            for other in (c for c in mentioned if c not in subjects):
+                inbound = re.search(rf"\bfrom\s+(?:the\s+)?{re.escape(other.name.strip())}", text, re.I)
+                source, target = (other.id, subject.id) if inbound else (subject.id, other.id)
+                if (source, target) in pairs:
+                    continue
+                pairs.add((source, target))
+                protocol = detect_protocol(text)
+                model.connections.append(
+                    Connection(
+                        id=f"CONN-{len(model.connections) + 1:03d}",
+                        source=source,
+                        target=target,
+                        protocol=protocol,
+                        label=f"From clarification: {text[:120]}",
+                        encrypted=(protocol in ("HTTPS", "TLS1.2", "TLS1.3", "MTLS", "AMQPS", "SFTP", "WSS")) if protocol else None,
+                        confidence=0.6,
+                    )
+                )
     names = {c.id: c.name.strip().lower() for c in model.components}
     answered = {q.element_ref for q in model.clarifications if names.get(q.element_ref, q.element_ref.strip().lower()) in answers}
     for i, c in enumerate(model.components):

@@ -1,5 +1,6 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
+import asyncio
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
@@ -11,10 +12,10 @@ from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.core.versioning import current_standard_version, effective_template_version
-from app.document_processing.active_content import SCAN_TIMEOUT_SECONDS, ScanTimeout, has_active_content
+from app.document_processing.active_content import ScanTooComplex, has_active_content
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
-from app.knowledge_base.index import get_index
+from app.knowledge_base.index import get_index, index_standard
 from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, extract_text
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
@@ -128,9 +129,7 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
     ]
     db.add(s)
     await db.flush()
-    s.versions[0].chunk_count = get_index().upsert_standard(
-        s.standard_id, s.name, s.domain, body.version, body.effective_date, body.approval_status, body.content
-    )
+    s.versions[0].chunk_count = await index_standard(s.standard_id, s.name, s.domain, body.version, body.effective_date, body.approval_status, body.content)
     s.versions[0].indexed = True
     await audit(db, p.email, "standard.created", "standard", s.id, {"standard_id": s.standard_id})
     await db.commit()
@@ -174,11 +173,9 @@ async def upload_standard_document(
         raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
     if ext in ("html", "htm", "xhtml", "md", "markdown"):
         try:
-            active = await has_active_content(data, markdown=ext in ("md", "markdown"))
-        except ScanTimeout:
-            raise ValidationFailed(
-                f"The file is too complex to check for scripts within {SCAN_TIMEOUT_SECONDS:g} seconds; simplify it and upload again"
-            ) from None
+            active = await has_active_content(data, markdown=ext in ("md", "markdown"), user=p.email)
+        except ScanTooComplex:
+            raise ValidationFailed("The file is too complex to check for scripts within the time and memory limits; simplify it and upload again") from None
     if ext in ("html", "htm", "xhtml", "md", "markdown") and active:
         raise ValidationFailed(
             "Standards cannot contain scripts, frames, forms, event handlers, meta refresh or javascript:/data: links; remove them and upload again"
@@ -193,7 +190,7 @@ async def upload_standard_document(
     except ValueError:
         raise ValidationFailed("effective_date must be an ISO date (YYYY-MM-DD)") from None
     try:
-        fmt, text = extract_text(file.filename or "upload", data)
+        fmt, text = await asyncio.to_thread(extract_text, file.filename or "upload", data)
     except UnreadableDocument as e:
         raise ValidationFailed(str(e)) from None
     if len(text.strip()) < 20:
@@ -217,7 +214,7 @@ async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncS
     if v.created_by == p.email:
         raise ForbiddenError("A second standards manager must approve this version; authors cannot approve their own")
     v.approval_status, v.modified_by = "approved", p.email
-    v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
+    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -238,7 +235,7 @@ async def retire_standard_version(standard_pk: str, version_id: str, db: AsyncSe
     if v.approval_status == "retired":
         raise ConflictError(f"Version {v.version} is already retired")
     v.approval_status, v.modified_by = "retired", p.email
-    get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content)
+    await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content)
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -280,7 +277,7 @@ async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depen
     await db.commit()
     await db.refresh(s)
     for v in s.versions:
-        get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content)
+        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content)
     return S.standard(s)
 
 
@@ -298,7 +295,7 @@ async def _add_version(db, s: Standard, version, content, effective_date, approv
         created_by=p.email,
         modified_by=p.email,
     )
-    v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content)
+    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content)
     v.indexed = True
     db.add(v)
     await db.flush()

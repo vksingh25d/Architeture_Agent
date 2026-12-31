@@ -234,7 +234,7 @@ def test_active_content_variants_rejected():
         b'<a href="data:text/html;base64,xx">x</a>',
         b'<meta http-equiv="refresh" content="0;url=x">',
         b"<base href=//x><form><input type=password></form>",
-        b"<frame src=x>",
+        b"<frameset><frame src=x></frameset>",
         b"<applet code=x>",
         b"# Title\n<script>alert(1)</script>",
     ):

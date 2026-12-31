@@ -7,19 +7,33 @@ from app.document_processing import active_content as ac
 from tests.active_content_cases import CASES, body
 from tests.conftest import login
 
+CLEAN_ROW = "<h2 id=s{0}>Section {0}</h2><p class=MsoNormal>Paragraph {0} of the standard with <b>bold</b> text.</p><table><tr><td>SEC-{0}</td><td>TLS 1.2 or higher.</td></tr></table>"
+
 
 def _is_md(fname: str) -> bool:
     return fname.rsplit(".", 1)[1].lower() in ("md", "markdown")
 
 
-def _upload(case: tuple) -> dict:
-    return {"file": (case[1], body(case), "text/markdown" if _is_md(case[1]) else "text/html")}
+def _clean_html(mb: float) -> bytes:
+    rows = int(mb * 1_048_576 / len(CLEAN_ROW.format(10000)))
+    return (
+        "<html><head><meta charset=utf-8><title>Catalogue</title></head><body>" + "".join(CLEAN_ROW.format(i) for i in range(rows)) + "</body></html>"
+    ).encode()
 
 
-async def _standard(client) -> tuple[dict, str]:
-    admin = await login(client, "admin@demo.local")
-    found = (await client.get("/api/v1/standards", headers=admin)).json()
-    return admin, (found["items"] if isinstance(found, dict) else found)[-1]["id"]
+async def _standard(client, email: str = "admin@demo.local") -> tuple[dict, str]:
+    headers = await login(client, email)
+    found = (await client.get("/api/v1/standards", headers=headers)).json()
+    return headers, (found["items"] if isinstance(found, dict) else found)[-1]["id"]
+
+
+async def _upload(client, headers, pk, version, name, content):
+    return await client.post(
+        f"/api/v1/standards/{pk}/documents",
+        headers=headers,
+        data={"version": version, "effective_date": "2027-01-01"},
+        files={"file": (name, content, "text/markdown" if _is_md(name) else "text/html")},
+    )
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
@@ -31,29 +45,59 @@ async def test_upload_endpoint_judges_every_case(client):
     admin, pk = await _standard(client)
     wrong = []
     for i, case in enumerate(CASES):
-        r = await client.post(
-            f"/api/v1/standards/{pk}/documents", headers=admin, data={"version": f"7.{i + 1}", "effective_date": "2027-01-01"}, files=_upload(case)
-        )
+        r = await _upload(client, admin, pk, f"7.{i + 1}", case[1], body(case))
         got = "reject" if r.status_code == 422 and "cannot contain" in r.text else "accept" if r.status_code == 201 else f"{r.status_code} {r.text[:150]}"
         if got != case[3]:
             wrong.append((case[0], got))
     assert not wrong
 
 
-async def test_slow_markdown_does_not_stall_the_server(client, monkeypatch):
-    monkeypatch.setattr(ac, "SCAN_TIMEOUT_SECONDS", 3.0)
+def test_clean_html_up_to_the_size_limit_is_checked_quickly():
+    doc = _clean_html(19.5)
+    start = time.monotonic()
+    assert not ac.active_content(doc)
+    assert time.monotonic() - start < ac.SCAN_TIMEOUT_SECONDS
+
+
+async def test_clean_3mb_html_uploads(client):
     admin, pk = await _standard(client)
-    upload = asyncio.create_task(
-        client.post(
-            f"/api/v1/standards/{pk}/documents",
-            headers=admin,
-            data={"version": "6.1", "effective_date": "2027-01-01"},
-            files={"file": ("dos.md", b"[" * 600_000, "text/markdown")},
-        )
-    )
-    await asyncio.sleep(1.0)
+    r = await _upload(client, admin, pk, "6.3", "catalogue.html", _clean_html(3))
+    assert r.status_code == 201, r.text[:200]
+
+
+async def test_unfinished_check_is_refused_as_too_complex(client, monkeypatch):
+    monkeypatch.setattr(ac, "SCAN_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(ac, "SCAN_SECONDS_PER_MB", 0.0)
+    admin, pk = await _standard(client)
+    r = await _upload(client, admin, pk, "6.4", "tls.md", b"# TLS\n\nAll endpoints must use TLS 1.2 or higher.\n")
+    assert r.status_code == 422 and "too complex" in r.json()["error"]["message"]
+
+
+async def test_brackets_markdown_does_not_stall_the_server(client):
+    admin, pk = await _standard(client)
+    upload = asyncio.create_task(_upload(client, admin, pk, "6.1", "dos.md", b"[" * 600_000))
+    await asyncio.sleep(0.2)
     start = time.monotonic()
     other = await client.get("/api/v1/standards", headers=admin)
-    assert other.status_code == 200 and time.monotonic() - start < 1.0 and not upload.done()
-    r = await upload
-    assert r.status_code == 422 and "too complex" in r.json()["error"]["message"]
+    assert other.status_code == 200 and time.monotonic() - start < 1.0
+    assert (await upload).status_code in (201, 422)
+
+
+async def test_one_user_cannot_hold_every_scan_slot(client, monkeypatch):
+    real = ac._run_child
+
+    async def slow_for_brackets(data, markdown, timeout):
+        if data.startswith(b"[[["):
+            await asyncio.sleep(2)
+            raise ac.ScanTooComplex
+        return await real(data, markdown, timeout)
+
+    monkeypatch.setattr(ac, "_run_child", slow_for_brackets)
+    admin, pk = await _standard(client)
+    other, _ = await _standard(client, "security.architect@demo.local")
+    bombs = [asyncio.create_task(_upload(client, admin, pk, f"5.{i + 1}", f"b{i}.md", b"[" * 1000)) for i in range(6)]
+    await asyncio.sleep(0.1)
+    start = time.monotonic()
+    r = await _upload(client, other, pk, "5.9", "tls.html", b"<html><body><h1>TLS</h1><p>All endpoints must use TLS 1.2 or higher.</p></body></html>")
+    assert r.status_code == 201 and time.monotonic() - start < 1.9
+    assert all(b.status_code == 422 for b in await asyncio.gather(*bombs))

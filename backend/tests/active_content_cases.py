@@ -198,3 +198,50 @@ def body(c):
         s = P.format("<script>alert(1)</script>")
         return {"LEBOM": ("\ufeff" + s).encode("utf-16-le"), "BEBOM": ("\ufeff" + s).encode("utf-16-be"), "LENOBOM": s.encode("utf-16-le")}[d[1]]
     return d.encode()
+
+
+J = b"\x1b$B$3$s$K$A$O\x1b(B"
+CASES += [
+    (
+        "S1_svg_set_onmouseover",
+        "s1.html",
+        P.format('<svg width="100" height="100"><rect id="r" width="100" height="100"><set attributeName="onmouseover" to="alert(1)"/></rect></svg>'),
+        "reject",
+        "v17 bypass",
+    ),
+    ("S2_math_xlink_href", "s2.html", P.format('<math><mi xlink:href="javascript:alert(1)">click</mi></math>'), "reject", "v17 bypass"),
+    ("S3_md_entity_colon_link", "s3.md", MD.format("[details](javascript&#58;alert(1))"), "reject", "v17 bypass"),
+    (
+        "S4_iso2022jp_no_meta",
+        "s4.html",
+        ("RAW", b"<html><body><h1>TLS standard " + J + b"</h1><p>" + J + b"</p><img src=x o\x1b(Bnerror=alert(1)></body></html>"),
+        "reject",
+        "v17 bypass",
+    ),
+    (
+        "S5_iso2022jp_meta_late",
+        "s5.html",
+        (
+            "RAW",
+            b"<html><head><title>TLS</title>"
+            + b"<!-- "
+            + b"x" * 1100
+            + b' --><meta charset="iso-2022-jp"></head><body>'
+            + J
+            + b"<img src=x o\x1b(Bnerror=alert(1)></body></html>",
+        ),
+        "reject",
+        "v17 bypass",
+    ),
+    ("S6_button_formaction", "s6.html", P.format('<button formaction="javascript:alert(1)">go</button>'), "reject", "v17 bypass"),
+    ("S7_noscript_img_tracking", "s7.html", P.format('<noscript><img src="https://example.com/pixel.gif" alt=""></noscript>'), "accept", "v17 FP"),
+    (
+        "S8_link_icon_svg_data",
+        "s8.html",
+        f'<html><head><link rel="icon" type="image/svg+xml" href="{ICON}"><title>TLS</title></head><body><p>All endpoints must use TLS 1.2.</p></body></html>',
+        "accept",
+        "v17 FP",
+    ),
+    ("S9_video_poster_svg", "s9.html", P.format(f'<video controls poster="{ICON}" src="intro.mp4"></video>'), "accept", "v17 FP"),
+    ("S10_md_svg_img_html", "s10.md", MD.format(f'<img src="{ICON}" alt="icon" width="16">'), "accept", "v17 FP"),
+]

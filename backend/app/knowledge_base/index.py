@@ -3,6 +3,7 @@
 Local: in-memory BM25 + hashed bag-of-words vectors (MOCK embeddings) with reciprocal-rank fusion.
 Azure: Azure AI Search hybrid query with semantic ranker and OData filters on the same metadata fields."""
 
+import asyncio
 import hashlib
 import math
 import re
@@ -74,14 +75,12 @@ class LocalHybridIndex:
     def __init__(self):
         self.chunks: dict[str, Chunk] = {}
 
-    def upsert_standard(self, standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
-        for key in [k for k, c in self.chunks.items() if c.standard_id == standard_id and c.version == version]:
-            del self.chunks[key]
-        pieces = chunk_text(content)
-        for i, piece in enumerate(pieces, start=1):
-            cid = f"{standard_id}-v{version}-{i}"
-            self.chunks[cid] = Chunk(
-                cid,
+    def build_chunks(
+        self, standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str
+    ) -> dict[str, Chunk]:
+        return {
+            f"{standard_id}-v{version}-{i}": Chunk(
+                f"{standard_id}-v{version}-{i}",
                 standard_id,
                 name,
                 domain,
@@ -93,7 +92,17 @@ class LocalHybridIndex:
                 mock_embedding(f"{name}\n{piece}"),
                 tokenize(f"{name} {piece}"),
             )
-        return len(pieces)
+            for i, piece in enumerate(chunk_text(content), start=1)
+        }
+
+    def replace_chunks(self, standard_id: str, version: str, chunks: dict[str, Chunk]) -> int:
+        for key in [k for k, c in self.chunks.items() if c.standard_id == standard_id and c.version == version]:
+            del self.chunks[key]
+        self.chunks.update(chunks)
+        return len(chunks)
+
+    def upsert_standard(self, standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
+        return self.replace_chunks(standard_id, version, self.build_chunks(standard_id, name, domain, version, effective_date, approval_status, content))
 
     def _filtered(self, domains: list[str] | None, as_of: date | None) -> list[Chunk]:
         as_of = as_of or date.today()
@@ -184,3 +193,12 @@ def get_index():
             AzureSearchIndex(s.azure_search_endpoint, s.azure_search_index) if s.search_provider == "azure" and s.azure_search_endpoint else LocalHybridIndex()
         )
     return _index
+
+
+async def index_standard(standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
+    """Chunking and embedding run in a worker thread so a large standard does not stall other requests; the swap into the index stays on the event loop."""
+    index = get_index()
+    args = (standard_id, name, domain, version, effective_date, approval_status, content)
+    if isinstance(index, LocalHybridIndex):
+        return index.replace_chunks(standard_id, version, await asyncio.to_thread(index.build_chunks, *args))
+    return await asyncio.to_thread(index.upsert_standard, *args)

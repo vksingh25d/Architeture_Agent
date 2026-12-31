@@ -1,32 +1,39 @@
-"""Judges an uploaded HTML or Markdown standard the way a browser would show it. Markdown is rendered by markdown-it with raw HTML kept;
-HTML goes through html5lib, a full HTML5 parser run with scripting on, and each start tag is judged as its tokenizer emits it (entity-decoded,
-first duplicate attribute kept), so comments, raw-text elements, code blocks and escaped text never count. Run as a module, it reads a file
-on stdin and prints 1 (active content) or 0, which lets the server check uploads in a child process."""
+"""Judges an uploaded HTML or Markdown standard the way a browser would show it. Markdown is rendered by cmark, the CommonMark reference
+implementation, with raw HTML kept; HTML goes through lexbor, an HTML5 parser that builds the same tree a browser does, and every element's
+attributes are judged after entity decoding, with the first of any duplicate kept. <noscript> is read as raw text, as a browser with scripting
+on reads it. Comments, raw-text elements, code blocks and escaped text never count. Both parsers are C libraries, so a 20 MB file is checked
+in seconds. Run as a module, it reads a file on stdin and prints 1 (active content) or 0, so the server checks uploads in a child process
+with a time and memory limit."""
 
 import asyncio
+import codecs
 import re
 import sys
+import weakref
+from collections import defaultdict
 from pathlib import Path
 
-import html5lib
-from html5lib.constants import tokenTypes
-from markdown_it import MarkdownIt
+import cmarkgfm
+from cmarkgfm.cmark import Options
+from selectolax.lexbor import LexborHTMLParser
 
 SCAN_TIMEOUT_SECONDS = 10.0
+SCAN_SECONDS_PER_MB = 1.0
+SCAN_MEMORY_BYTES = 1536 * 1024 * 1024
+MAX_SCANS = 4
 ACTIVE_ELEMENTS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "form", "portal"}
 URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "codebase", "srcset", "ping"}
 ANIMATION = {"animate", "set", "animatemotion", "animatetransform"}
 IMAGE_ELEMENTS = {"img", "image", "source"}
 RASTER = ("data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp", "data:image/bmp", "data:image/avif")
-_START = {tokenTypes["StartTag"], tokenTypes["EmptyTag"]}
-_MD = MarkdownIt("commonmark", {"html": True})
-_MD.validateLink = lambda url: True  # keep every link so the HTML check judges it
-_SLOTS = asyncio.Semaphore(4)
+_NOSCRIPT = re.compile(r"(</?)noscript(?=[\s/>]|$)", re.I)
+_CHARSET = re.compile(rb"charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]{2,40})", re.I)
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
+_LIMITS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-class ScanTimeout(Exception):
-    """The file could not be judged within SCAN_TIMEOUT_SECONDS."""
+class ScanTooComplex(Exception):
+    """The file could not be judged within the time or memory limit."""
 
 
 def decode(data: bytes) -> str:
@@ -39,6 +46,24 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8-sig", "ignore")
 
 
+def _readings(data: bytes) -> list[str]:
+    """Every way a browser might decode the file: as read above, in each charset it declares, and as ISO-2022-JP when escape bytes appear,
+    since browsers detect that encoding from them."""
+    texts = [decode(data)]
+    names = {m.group(1).decode().lower() for m in _CHARSET.finditer(data)} | ({"iso-2022-jp"} if b"\x1b" in data else set())
+    for name in sorted(names)[:6]:
+        try:
+            codec = codecs.lookup(name).name
+        except LookupError:
+            continue
+        if codec.startswith(("utf-8", "utf_8", "utf-16", "utf_16", "utf-32", "utf_32")):
+            continue
+        text = data.decode(codec, "replace")
+        if text not in texts:
+            texts.append(text)
+    return texts
+
+
 def _unsafe_url(value: str, image: bool = False) -> bool:
     """javascript:/vbscript: targets and data: documents run code; an image may still show any data: image, since images cannot run scripts."""
     v = re.sub(r"[\x00-\x20]+", "", value).lower()
@@ -47,83 +72,85 @@ def _unsafe_url(value: str, image: bool = False) -> bool:
     return v.startswith("data:") and not v.startswith("data:image/" if image else RASTER)
 
 
-def _active_tag(tag: str, attrs: dict) -> bool:
-    a = {str(k).lower(): v or "" for k, v in attrs.items()}
-    image = tag in IMAGE_ELEMENTS
+def _active_element(tag: str, attrs: dict) -> bool:
+    a: dict[str, str] = {}
+    for k, v in attrs.items():
+        a.setdefault(k.lower(), v or "")
+    image = tag in IMAGE_ELEMENTS or (tag == "link" and "icon" in a.get("rel", "").lower())
     return (
         tag in ACTIVE_ELEMENTS
         or any(k.startswith("on") for k in a)
         or (tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh")
-        or any(_unsafe_url(u, image) for k in URL_ATTRS & a.keys() for u in (a[k].split(",") if k == "srcset" else [a[k]]))
-        or (tag in ANIMATION and any(_unsafe_url(u) for k in ("to", "from", "by", "values") for u in a.get(k, "").split(";")))
+        or any(_unsafe_url(u, image or k == "poster") for k in URL_ATTRS & a.keys() for u in (a[k].split(",") if k == "srcset" else [a[k]]))
+        or (
+            tag in ANIMATION
+            and (
+                a.get("attributename", "").strip().lower().startswith("on")
+                or any(_unsafe_url(u) for k in ("to", "from", "by", "values") for u in a.get(k, "").split(";"))
+            )
+        )
     )
 
 
-class _Tokens:
-    """Hands the parser its tokens unchanged, judging each start tag on the way; the tree builder still switches the tokenizer's states."""
-
-    def __init__(self, inner, verdict: list[bool]) -> None:
-        object.__setattr__(self, "_inner", inner)
-        object.__setattr__(self, "_verdict", verdict)
-
-    def __iter__(self):
-        for token in self._inner:
-            if token["type"] in _START and not self._verdict[0]:
-                self._verdict[0] = _active_tag(token["name"], token["data"])
-            yield token
-
-    def __getattr__(self, name):
-        return getattr(self._inner, name)
-
-    def __setattr__(self, name, value) -> None:
-        setattr(self._inner, name, value)
-
-
-class _Parser(html5lib.HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(namespaceHTMLElements=False)
-        self.verdict = [False]
-
-    def mainLoop(self) -> None:
-        if not isinstance(self.tokenizer, _Tokens):
-            self.tokenizer = _Tokens(self.tokenizer, self.verdict)
-        super().mainLoop()
-
-
-def _html_active(doc: str | bytes) -> bool:
-    parser = _Parser()
-    parser.parse(doc, scripting=True)
-    return parser.verdict[0]
+def _html_active(doc: str) -> bool:
+    root = LexborHTMLParser(_NOSCRIPT.sub(r"\1xmp", doc)).root
+    if root is None:
+        return False
+    for node in root.traverse():
+        attrs = node.attributes
+        tag = node.tag.lower()
+        if (attrs or tag in ACTIVE_ELEMENTS) and _active_element(tag, attrs):
+            return True
+    return False
 
 
 def active_content(data: bytes, markdown: bool = False) -> bool:
-    """HTML is judged both as the browser would sniff its bytes (BOM, <meta charset>) and as decoded text; either finding counts."""
     if markdown:
-        return _html_active(_MD.render(decode(data)))
-    return _html_active(data) or _html_active(decode(data))
+        return _html_active(cmarkgfm.markdown_to_html(decode(data), options=Options.CMARK_OPT_UNSAFE))
+    return any(_html_active(text) for text in _readings(data))
 
 
-async def has_active_content(data: bytes, markdown: bool = False) -> bool:
-    """Checks in a child process so a pathological file cannot stall the server; one that cannot be judged in time raises ScanTimeout."""
-    async with _SLOTS:
-        proc = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "app.document_processing.active_content",
-            *(["--markdown"] if markdown else []),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            cwd=_BACKEND_DIR,
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(data), SCAN_TIMEOUT_SECONDS)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise ScanTimeout from None
-    return out.strip() != b"0"
+def _slots(user: str) -> tuple[asyncio.Semaphore, asyncio.Semaphore]:
+    """At most MAX_SCANS checks run at once, and one per user, so one user's uploads cannot keep everyone else's waiting."""
+    loop = asyncio.get_running_loop()
+    if loop not in _LIMITS:
+        _LIMITS[loop] = (asyncio.Semaphore(MAX_SCANS), defaultdict(lambda: asyncio.Semaphore(1)))
+    total, per_user = _LIMITS[loop]
+    return per_user[user], total
+
+
+async def _run_child(data: bytes, markdown: bool, timeout: float) -> bytes:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "app.document_processing.active_content",
+        *(["--markdown"] if markdown else []),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        cwd=_BACKEND_DIR,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(data), timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise ScanTooComplex from None
+    if proc.returncode != 0 or out.strip() not in (b"0", b"1"):
+        raise ScanTooComplex
+    return out.strip()
+
+
+async def has_active_content(data: bytes, markdown: bool = False, user: str = "") -> bool:
+    """Checks in a child process so no file can stall the server; the time limit grows with the file's size."""
+    own, total = _slots(user)
+    async with own, total:
+        out = await _run_child(data, markdown, SCAN_TIMEOUT_SECONDS + SCAN_SECONDS_PER_MB * len(data) / 1_048_576)
+    return out == b"1"
 
 
 if __name__ == "__main__":
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_AS, (SCAN_MEMORY_BYTES, SCAN_MEMORY_BYTES))
     sys.stdout.write("1" if active_content(sys.stdin.buffer.read(), "--markdown" in sys.argv[1:]) else "0")

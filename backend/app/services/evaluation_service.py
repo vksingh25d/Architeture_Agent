@@ -132,7 +132,7 @@ async def process_evaluation(evaluation_id: str) -> None:
         await db.commit()
         try:
             model = await extract_model(db, arch)
-            flag_missing_connections(model)
+            flag_missing_connections(model, arch.clarification_answers or {})
             if not model.components:
                 raise ValueError(
                     "No architecture components could be extracted from the uploaded documents, so the architecture cannot be scored. "

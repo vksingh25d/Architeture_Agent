@@ -338,7 +338,7 @@ function Agents({ ev }: { ev: Evaluation }) {
 function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['canonical_model']> }) {
   const qc = useQueryClient();
   const { data: arch } = useArchitecture(ev.architecture_id);
-  const answers = (arch as { clarification_answers?: Record<string, { answer: string }> } | undefined)?.clarification_answers ?? {};
+  const answers = (arch as { clarification_answers?: Record<string, { answer: string; answered_at?: string }> } | undefined)?.clarification_answers ?? {};
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
   const keyOf = (ref: string) => (m.components.find((c) => c.id === ref)?.name ?? ref).trim();
@@ -356,7 +356,7 @@ function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['
         return (
           <Alert key={i} severity={saved ? 'success' : 'warning'} sx={{ mb: 1 }}>
             <Typography variant="body2">{c.question}</Typography>
-            {saved && <Typography variant="caption" display="block">Answered: {saved.answer}. Re-run the evaluation to apply it.</Typography>}
+            {saved && <Typography variant="caption" display="block">Answered: {saved.answer}. {saved.answered_at && ev.started_at && Date.parse(saved.answered_at) < Date.parse(ev.started_at) ? 'This run used the answer; the question above says what is still missing.' : 'Re-run the evaluation to apply it.'}</Typography>}
             <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
               <TextField size="small" label="Technology and role" value={draft[c.element_ref] ?? saved?.answer ?? ''} onChange={(e) => setDraft({ ...draft, [c.element_ref]: e.target.value })} sx={{ minWidth: 280 }} />
               <Button size="small" variant="outlined" onClick={() => save(c.element_ref)}>Save answer</Button>

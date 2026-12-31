@@ -1,5 +1,5 @@
-from app.document_processing.extractor import apply_answers
-from app.schemas.canonical import CanonicalArchitecture, Clarification, Component
+from app.document_processing.extractor import apply_answers, flag_missing_connections
+from app.schemas.canonical import CanonicalArchitecture, Clarification, Component, Connection
 from tests.conftest import login, wait_for
 from tests.test_api import _png_with_manifest
 
@@ -84,3 +84,39 @@ async def test_answered_clarification_is_applied_on_rerun(client):
     widget = next(c for c in second["components"] if c["name"] == "Widget Box")
     assert not any(q["element_ref"] == widget["id"] for q in second["clarifications"])
     assert widget["type"] != "unknown" and not widget["needs_clarification"]
+
+
+def test_non_answer_keeps_the_question_open():
+    model = CanonicalArchitecture(
+        architecture_id="A",
+        components=[Component(id="COMP-001", name="Widget Box", type="unknown", confidence=0.3, needs_clarification=True)],
+        clarifications=[Clarification(element_ref="COMP-001", question="What is 'Widget Box' (technology and role)?", reason="unmapped")],
+        unknown_elements=["Widget Box"],
+    )
+    out = apply_answers(model, {"widget box": {"answer": "Unknown; the owner has not identified this component yet"}})
+    assert out.components[0].needs_clarification and out.unknown_elements == ["Widget Box"]
+    assert len(out.clarifications) == 1 and "does not name a technology" in out.clarifications[0].question
+
+
+def _isolated_model() -> CanonicalArchitecture:
+    comps = [
+        Component(id=f"COMP-00{i}", name=n, type="compute", confidence=0.9) for i, n in enumerate(["Inventory VM Service", "Azure SQL", "Reporting Service"], 1)
+    ]
+    return CanonicalArchitecture(
+        architecture_id="A", components=comps, connections=[Connection(id="CONN-001", source="COMP-001", target="COMP-002", confidence=0.9)]
+    )
+
+
+def test_answer_naming_a_flow_connects_the_isolated_component():
+    model = _isolated_model()
+    flag_missing_connections(model, {"reporting service": {"answer": "Reporting Service receives HTTPS requests from Inventory VM Service"}})
+    assert not model.clarifications
+    added = model.connections[-1]
+    assert (added.source, added.target, added.protocol, added.encrypted) == ("COMP-001", "COMP-003", "HTTPS", True)
+
+
+def test_answer_naming_no_component_keeps_the_isolated_question():
+    model = _isolated_model()
+    flag_missing_connections(model, {"reporting service": {"answer": "It sends reports somewhere"}})
+    assert len(model.connections) == 1 and len(model.clarifications) == 1
+    assert "names no other component" in model.clarifications[0].question
