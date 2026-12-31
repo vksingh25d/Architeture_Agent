@@ -38,7 +38,18 @@ async def list_findings(
         stmt = stmt.where(Finding.title.ilike(f"%{search}%"))
     if not params.sort:
         stmt = stmt.order_by(Finding.finding_ref)
-    return await paginate(db, stmt, params, Finding, S.finding, {"severity", "domain", "evaluation_status", "confidence", "finding_ref"})
+    page = await paginate(db, stmt, params, Finding, S.finding, {"severity", "domain", "evaluation_status", "confidence", "finding_ref"})
+    ids = [i["id"] for i in page["items"]]
+    if ids:
+        by_finding: dict[str, list] = {}
+        for e in (await db.execute(select(EvidenceReference).where(EvidenceReference.finding_id.in_(ids)))).scalars():
+            by_finding.setdefault(e.finding_id, []).append(
+                {"type": e.evidence_type, "reference": e.reference, "excerpt": e.excerpt, "location": e.location, "score": e.score}
+            )
+        for i in page["items"]:
+            if not i.get("evidence"):
+                i["evidence"] = by_finding.get(i["id"], [])
+    return page
 
 
 @router.get("/findings/{finding_id}")
