@@ -107,7 +107,7 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Domain scores">
           <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={scores} layout="vertical" margin={{ left: 30 }}>
+            <BarChart data={scores.map((s) => ({ ...s, label: s.status === 'not_assessed' ? `${s.label} (n/a)` : s.label }))} layout="vertical" margin={{ left: 30 }}>
               <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" domain={[0, 100]} /><YAxis type="category" dataKey="label" width={110} /><Tooltip formatter={(v, _n, item) => (item?.payload?.status === 'not_assessed' ? '–' : v)} />
               <Bar dataKey="score" name="Score">{scores.map((s) => <Cell key={s.domain} fill={statusColor[s.status] ?? '#4f46e5'} />)}</Bar>
             </BarChart>
