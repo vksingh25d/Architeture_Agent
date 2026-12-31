@@ -49,16 +49,16 @@ export interface Finding {
 export interface Approval { id: string; evaluation_id: string; architecture_id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_by_role: string; created_date: string }
 export interface Waiver { id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
 export interface TemplateVersion {
-  id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: string[];
-  required_metadata: string[]; required_components: string[]; expected_relationships: string[]; applicable_standards: string[];
+  id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: unknown[];
+  required_metadata: string[]; required_components: unknown[]; expected_relationships: unknown[]; applicable_standards: string[]; state?: 'current' | 'effective' | 'scheduled' | 'expired';
   validation_rules: string[]; scoring_weights: Record<string, number> | null;
 }
-export interface Template { id: string; code: string; name: string; architecture_type: string; description: string | null; current_version: string; is_active: boolean; versions: TemplateVersion[] }
-export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null }
+export interface Template { id: string; code: string; name: string; architecture_type: string; description: string | null; current_version: string | null; current_version_id?: string | null; is_active: boolean; versions: TemplateVersion[] }
+export interface StandardVersion { id: string; version: string; effective_date: string; approval_status: string; chunk_count: number; source_file_name: string | null; state?: string }
 export interface Standard {
   id: string; standard_id: string; name: string; description: string | null; domain: string; classification: string; severity: string;
   applicability_conditions: string | null; validation_logic: string | null; effective_date: string; version: string; owner: string | null;
-  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string;
+  approval_status: string; reference_document: string | null; is_demo: boolean; versions: StandardVersion[]; content?: string; current_content?: string;
 }
 export interface AuditEntry { id: string; timestamp: string; actor: string; action: string; entity_type: string; entity_id: string | null; correlation_id: string | null; details: Record<string, any> | null }
 export interface Agent { id: string; code: string; name: string; domain: string; description: string; weight: number; is_enabled: boolean; version: string; responsibilities: string[] }
