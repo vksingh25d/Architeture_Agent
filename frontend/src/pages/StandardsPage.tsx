@@ -126,7 +126,7 @@ function UploadDialog({ standardId, label, onClose }: { standardId: string; labe
         <ErrorAlert error={error} />
         <Stack spacing={2} sx={{ mt: 1 }}>
           <Button variant="outlined" component="label">{file ? file.name : 'Choose PDF, DOCX, PPTX, XLSX, Markdown, HTML or TXT'}
-            <input hidden type="file" accept=".pdf,.docx,.pptx,.xlsx,.md,.txt,.html,.htm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            <input hidden type="file" accept=".pdf,.docx,.pptx,.xlsx,.md,.markdown,.txt,.html,.htm" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setError(null); e.target.value = ''; }} />
           </Button>
           <TextField label="Version (e.g. 2.1)" value={version} onChange={(e) => setVersion(e.target.value)} />
           <TextField type="date" label="Effective date" value={effective} onChange={(e) => setEffective(e.target.value)} slotProps={{ inputLabel: { shrink: true } }} />

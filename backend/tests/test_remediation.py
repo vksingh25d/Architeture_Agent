@@ -253,3 +253,19 @@ def test_dashed_border_becomes_zone_box():
     assert _dashed_boxes(segs) == [[100, 50, 200, 150]]
     elbow = [s for s in segs if (s["top"] == s["bottom"] == 50) or s["x0"] == 300]
     assert _dashed_boxes(elbow) == []
+
+
+def test_active_content_real_tags_and_links_only():
+    from app.api.v1.catalog import _active_content
+
+    for bad, md in (
+        (b"\xff\xfe" + "<p>x</p><script>alert(1)</script>".encode("utf-16-le"), False),
+        ("<p>x</p><script>alert(1)</script>".encode("utf-16-le"), False),
+        (b'<a href="data:image/svg+xml;base64,xx">x</a>', False),
+        (b"# Title\n<script>alert(1)</script>", True),
+        (b"[x](javascript:alert(1))", True),
+        (b"[x](jav&#x61;script:alert(1))", True),
+    ):
+        assert _active_content(bad, markdown=md), bad
+    assert not _active_content(b"- JavaScript: ES2022 or later\n- Never use `<form>` or `<script>` in pages\n```\n<script>x</script>\n```\n", markdown=True)
+    assert not _active_content(b"<p>JavaScript: ES2022 or later.</p><p>Do not use &lt;form&gt; or &lt;script&gt; tags.</p><img src='data:image/png;base64,xx'>")
