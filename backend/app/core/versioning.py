@@ -17,4 +17,4 @@ def effective_template_version(versions, on: date | None = None):
 def current_standard_version(versions, on: date | None = None):
     on = on or date.today()
     live = [v for v in versions if v.approval_status == "approved" and v.effective_date <= on]
-    return max(live, key=lambda v: (v.effective_date, version_key(v.version)), default=None)
+    return max(live, key=lambda v: version_key(v.version), default=None)
