@@ -45,7 +45,7 @@ export default function ArchitectureGraph({ model, highlight = [], height = 460 
       label: e.protocol ?? e.label ?? undefined,
       animated: e.encrypted === false,
       markerEnd: { type: MarkerType.ArrowClosed },
-      style: { stroke: e.encrypted === false ? '#d32f2f' : theme.palette.text.secondary, strokeWidth: e.encrypted === false ? 2.5 : 1.5 },
+      style: { strokeDasharray: highlight.includes(e.source) || highlight.includes(e.target) ? '6 3' : undefined, stroke: e.encrypted === false ? '#d32f2f' : theme.palette.text.secondary, strokeWidth: e.encrypted === false ? 2.5 : 1.5 },
       labelStyle: { fontSize: 11, fontWeight: 600 },
     }));
     return { nodes, edges };
@@ -58,9 +58,10 @@ export default function ArchitectureGraph({ model, highlight = [], height = 460 
           <Chip key={l} size="small" label={l} sx={{ bgcolor: LAYER_COLOR[l], color: '#fff' }} />
         ))}
         <Chip size="small" variant="outlined" label="red animated edge = unencrypted" />
+        {highlight.length > 0 && <Chip size="small" color="error" variant="outlined" label={`red border = ${new Set(highlight).size} component(s) with critical or blocking findings`} />}
       </Stack>
       <Box sx={{ height, border: 1, borderColor: 'divider', borderRadius: 2 }} aria-label="Architecture component graph">
-        <ReactFlow nodes={nodes} edges={edges} fitView colorMode={theme.palette.mode} proOptions={{ hideAttribution: true }}>
+        <ReactFlow nodes={nodes} edges={edges} fitView fitViewOptions={{ padding: 0.15 }} minZoom={0.05} colorMode={theme.palette.mode} proOptions={{ hideAttribution: true }}>
           <Background />
           <MiniMap pannable zoomable />
           <Controls />

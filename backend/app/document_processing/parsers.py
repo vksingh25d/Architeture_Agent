@@ -98,6 +98,8 @@ def parse_vsdx(data: bytes) -> RawDiagram:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         pages = sorted(n for n in zf.namelist() if re.match(r"visio/pages/page\d+\.xml$", n))
         diagram.pages = max(1, len(pages))
+        connector_labels: dict[str, str] = {}
+        seen_ids: set[str] = set()
         for page_no, name in enumerate(pages, start=1):
             root = ET.fromstring(zf.read(name))
             for shape in root.iter():
@@ -109,10 +111,12 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                 bbox = None
                 if cells.get("PinX") and cells.get("Width"):
                     bbox = [float(cells["PinX"]), float(cells.get("PinY", 0)), float(cells["Width"]), float(cells.get("Height", 0))]
-                if text:
-                    diagram.shapes.append(RawShape(f"p{page_no}-s{shape.get('ID')}", text, shape.get("NameU", "") or "", page_no, bbox))
-                elif cells.get("BeginX") is not None:
-                    diagram.shapes.append(RawShape(f"p{page_no}-s{shape.get('ID')}", "", "connector", page_no, bbox))
+                element_id = f"p{page_no}-s{shape.get('ID')}"
+                if cells.get("BeginX") is not None or "connector" in (shape.get("NameU") or "").lower():
+                    connector_labels[element_id] = text
+                elif text and element_id not in seen_ids:
+                    seen_ids.add(element_id)
+                    diagram.shapes.append(RawShape(element_id, text, shape.get("NameU", "") or "", page_no, bbox))
             for connect_parent in root.iter():
                 if _strip_ns(connect_parent.tag) != "Connects":
                     continue
@@ -121,7 +125,6 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     cid = connect.get("FromSheet")
                     end = connect.get("FromCell")
                     by_connector.setdefault(cid, {})["source" if end == "BeginX" else "target"] = connect.get("ToSheet")
-                labels = {s.element_id: s.label for s in diagram.shapes}
                 for cid, ends in by_connector.items():
                     if "source" in ends and "target" in ends:
                         diagram.edges.append(
@@ -129,7 +132,7 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                                 f"p{page_no}-c{cid}",
                                 f"p{page_no}-s{ends['source']}",
                                 f"p{page_no}-s{ends['target']}",
-                                labels.get(f"p{page_no}-s{cid}", ""),
+                                connector_labels.get(f"p{page_no}-s{cid}", ""),
                                 page_no,
                             )
                         )
@@ -183,17 +186,22 @@ def parse_pdf(data: bytes) -> RawDiagram:
 _ARROW = re.compile(r"^\s*(?P<src>.+?)\s*(?:->|→)\s*(?P<dst>.+?)\s*(?:\[(?P<label>[^\]]+)\]|\((?P<label2>[^)]+)\))?\s*$")
 
 
+def _shape_key(name: str) -> str:
+    """'Orders API (Container Apps)' and 'Orders API' name the same shape."""
+    return re.sub(r"[\[(].*?[\])]", "", name).strip().lower()
+
+
 def edges_from_text_lines(diagram: RawDiagram) -> None:
     """Resolve 'A -> B [HTTPS]' annotations (OCR, PDF, SVG) into edges between known shapes."""
-    by_label = {s.label.lower(): s.element_id for s in diagram.shapes}
+    by_label = {_shape_key(s.label): s.element_id for s in diagram.shapes}
     remaining = []
     for line in diagram.text:
         match = _ARROW.match(line)
         if not match:
             remaining.append(line)
             continue
-        src = by_label.get(match.group("src").strip().lower())
-        dst = by_label.get(match.group("dst").strip().lower())
+        src = by_label.get(_shape_key(match.group("src")))
+        dst = by_label.get(_shape_key(match.group("dst")))
         if src and dst:
             label = match.group("label") or match.group("label2") or ""
             diagram.edges.append(RawEdge(f"txt-{len(diagram.edges) + 1}", src, dst, label, 1))
