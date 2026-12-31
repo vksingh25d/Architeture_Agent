@@ -47,7 +47,7 @@ export default function DashboardPage() {
         <Grid size={{ xs: 12, lg: 8 }}>
           <Section title="Compliance trend">
             <ResponsiveContainer width="100%" height={260}>
-              <LineChart data={data.compliance_trend}>
+              <LineChart data={data.compliance_trend} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?month=${String(l).slice(0, 7)}`); }}>
                 <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="date" /><YAxis domain={[0, 100]} /><Tooltip /><Legend />
                 <Line type="monotone" dataKey="average_score" name="Average score" stroke="#4f46e5" strokeWidth={3} dot={{ r: 5 }} />
                 <Line type="monotone" dataKey="reviews" name="Reviews" stroke="#f59e0b" strokeWidth={2} dot={{ r: 4 }} />
@@ -70,7 +70,7 @@ export default function DashboardPage() {
         <Grid size={{ xs: 12, md: 6 }}>
           <Section title="Domain compliance">
             <ResponsiveContainer width="100%" height={300}>
-              <RadarChart data={data.domain_compliance}>
+              <RadarChart data={data.domain_compliance} style={{ cursor: 'pointer' }} onClick={(s: unknown) => { const l = (s as { activeLabel?: string | number } | null)?.activeLabel; if (l != null) nav(`/evaluations?gap_domain=${String(l)}`); }}>
                 <PolarGrid /><PolarAngleAxis dataKey="domain" tickFormatter={humanize} /><PolarRadiusAxis domain={[0, 100]} />
                 <Radar dataKey="average_score" name="Average score" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.45} /><Tooltip />
               </RadarChart>
@@ -91,7 +91,7 @@ export default function DashboardPage() {
           <Section title="Most common compliance gaps">
             <List dense>
               {data.top_gaps.map((g) => (
-                <Stack key={g.title} direction="row" justifyContent="space-between" sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                <Stack key={g.title} direction="row" justifyContent="space-between" role="link" tabIndex={0} onClick={() => nav(`/evaluations?gap=${encodeURIComponent(g.title)}`)} onKeyDown={(e) => e.key === 'Enter' && nav(`/evaluations?gap=${encodeURIComponent(g.title)}`)} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', cursor: 'pointer', '&:hover': { bgcolor: 'action.hover' } }}>
                   <Typography variant="body2">{g.title}</Typography><Typography variant="body2" fontWeight={700}>{g.count}</Typography>
                 </Stack>
               ))}

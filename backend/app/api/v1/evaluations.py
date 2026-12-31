@@ -1,7 +1,8 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -41,12 +42,29 @@ async def list_evaluations(
     params: PageParams = Depends(page_params),
     status: str | None = None,
     architecture_id: str | None = None,
+    outcome: str | None = None,
+    gap: str | None = Query(None, max_length=300),
+    gap_domain: str | None = Query(None, max_length=60),
+    month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
     db: AsyncSession = Depends(get_db),
     _: Principal = Depends(require("architecture:read")),
 ):
     stmt = select(Evaluation)
     if status:
         stmt = stmt.where(Evaluation.status == status)
+    if outcome:
+        stmt = stmt.where(Evaluation.outcome == outcome)
+    if gap or gap_domain:
+        open_gaps = select(Finding.evaluation_id).where(Finding.evaluation_status.in_(("non_compliant", "partially_compliant")))
+        if gap:
+            open_gaps = open_gaps.where(Finding.title == gap)
+        if gap_domain:
+            open_gaps = open_gaps.where(Finding.domain == gap_domain)
+        stmt = stmt.where(Evaluation.id.in_(open_gaps))
+    if month:
+        y, m = (int(x) for x in month.split("-"))
+        start = datetime(y, m, 1, tzinfo=UTC)
+        stmt = stmt.where(Evaluation.completed_at >= start, Evaluation.completed_at < datetime(y + m // 12, m % 12 + 1, 1, tzinfo=UTC))
     if architecture_id:
         stmt = stmt.where(Evaluation.architecture_id == architecture_id)
     if not params.sort:
