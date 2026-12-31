@@ -12,7 +12,7 @@ from app.core.database import SessionLocal, get_db
 from app.core.errors import ConflictError, NotFoundError
 from app.core.security import Principal, require
 from app.evaluation import graph as graph_checks
-from app.models.entities import AgentExecution, Architecture, Evaluation, EvaluationScore, Finding
+from app.models.entities import AgentExecution, Approval, Architecture, Evaluation, EvaluationScore, Finding
 from app.orchestration.queue import get_queue
 from app.schemas.api import EvaluationStart
 from app.schemas.canonical import CanonicalArchitecture
@@ -59,12 +59,42 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
     ev = await svc.get_or_404(db, evaluation_id)
     scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == ev.id))).scalars().all()
     execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
+    approvals = (await db.execute(select(Approval).where(Approval.evaluation_id == ev.id).order_by(Approval.created_date))).scalars().all()
+    blockers = (
+        (
+            await db.execute(
+                select(Finding).where(
+                    Finding.evaluation_id == ev.id,
+                    Finding.is_mandatory.is_(True),
+                    Finding.severity == "critical",
+                    Finding.evaluation_status == "non_compliant",
+                    Finding.remediation_status.notin_(["waived", "resolved"]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest = (
+        (
+            await db.execute(
+                select(Evaluation)
+                .where(Evaluation.architecture_id == ev.architecture_id, Evaluation.status == "completed")
+                .order_by(Evaluation.completed_at.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
     graph_stats = graph_checks.stats(CanonicalArchitecture.model_validate(ev.canonical_model)) if ev.canonical_model else None
     return {
         **S.evaluation(ev, include_model=True),
         "scores": [S.score(s) for s in scores],
         "agent_executions": [S.execution(x) for x in execs],
         "graph_stats": graph_stats,
+        "approvals": [S.approval(x) for x in approvals],
+        "open_blocking_findings": [f.finding_ref for f in blockers],
+        "superseded_by": latest.reference if latest is not None and latest.id != ev.id else None,
     }
 
 
