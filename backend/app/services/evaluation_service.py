@@ -22,6 +22,7 @@ from app.models.entities import (
     Architecture,
     ArchitectureComponent,
     ArchitectureConnection,
+    ArchitectureTemplate,
     Evaluation,
     EvaluationAgent,
     EvaluationScore,
@@ -58,8 +59,20 @@ async def create_evaluation(db: AsyncSession, architecture: Architecture, actor:
     if not [d for d in architecture.documents if not d.is_deleted and d.malware_scan_status == "clean"]:
         raise ConflictError("Upload at least one clean architecture document before evaluating")
     tv_id = None
-    if architecture.template:
-        tv = _effective_version(architecture.template.versions)
+    template = architecture.template
+    if template is None:
+        candidates = (
+            await db.execute(
+                select(ArchitectureTemplate).where(
+                    ArchitectureTemplate.architecture_type == architecture.architecture_type, ArchitectureTemplate.is_deleted.is_(False)
+                )
+            )
+        ).scalars()
+        template = next((t for t in candidates if _effective_version(t.versions)), None)
+        if template is not None:
+            architecture.template_id = template.id
+    if template is not None:
+        tv = _effective_version(template.versions)
         tv_id = tv.id if tv else None
     ev = Evaluation(
         reference=new_reference("EVAL"),
@@ -183,7 +196,9 @@ async def process_evaluation(evaluation_id: str) -> None:
                         await _record_agent(db, ev.id, agent_update)
                     await db.commit()
 
-            state = await run_evaluation(model, arch.architecture_type, enabled, arch.applicable_standards, weights, context, progress)
+            tmpl_v = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+            scope = list(dict.fromkeys([*(arch.applicable_standards or []), *(tmpl_v.applicable_standards if tmpl_v else [])]))
+            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress)
             await _persist_results(db, ev, state)
             ev.status, ev.stage, ev.progress, ev.completed_at = "completed", "completed", 100, utcnow()
             ev.duration_seconds = round((ev.completed_at - _aware(ev.started_at)).total_seconds(), 2)
