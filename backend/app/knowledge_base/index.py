@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from app.core.config import get_settings
+from app.core.versioning import version_key
 
 _WORD = re.compile(r"[a-z0-9][a-z0-9.\-]+")
 DIM = 256
@@ -89,7 +90,7 @@ class LocalHybridIndex:
         latest: dict[str, str] = {}
         candidates = [c for c in self.chunks.values() if c.approval_status == "approved" and c.effective_date <= as_of and (not domains or c.domain in domains)]
         for c in candidates:
-            if c.standard_id not in latest or c.version > latest[c.standard_id]:
+            if c.standard_id not in latest or version_key(c.version) > version_key(latest[c.standard_id]):
                 latest[c.standard_id] = c.version
         return [c for c in candidates if c.version == latest[c.standard_id]]
 

@@ -1,5 +1,7 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
+from datetime import date, timedelta
+
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,8 +10,9 @@ from app.api import serializers as S
 from app.core.database import get_db
 from app.core.errors import ConflictError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
+from app.core.versioning import current_standard_version, effective_template_version
 from app.knowledge_base.index import get_index
-from app.knowledge_base.ingest import extract_text
+from app.knowledge_base.ingest import STANDARD_DOMAINS, UnreadableDocument, extract_text
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
 from app.services.audit import audit
@@ -36,7 +39,8 @@ async def create_template(body: TemplateCreate, db: AsyncSession = Depends(get_d
     await db.flush()
     await audit(db, p.email, "template.created", "template", t.id, {"code": t.code})
     await db.commit()
-    return S.template(await db.get(ArchitectureTemplate, t.id))
+    await db.refresh(t, attribute_names=["versions"])
+    return S.template(t)
 
 
 @router.post("/templates/{template_id}/versions", status_code=201)
@@ -50,12 +54,28 @@ async def add_template_version(
         raise ConflictError("Version already exists; template versions are immutable")
     if body.scoring_weights and abs(sum(body.scoring_weights.values()) - 1) > 0.01:
         raise ValidationFailed("Scoring weights must sum to 1.0")
+    if body.effective_to and body.effective_to < body.effective_from:
+        raise ValidationFailed("effective_to must be on or after effective_from")
+    new_end = body.effective_to or date.max
+    for old in t.versions:
+        old_end = old.effective_to or date.max
+        if old.effective_from <= new_end and body.effective_from <= old_end:
+            if old.effective_to is None and old.effective_from < body.effective_from:
+                old.effective_to = body.effective_from - timedelta(days=1)
+            else:
+                raise ValidationFailed(
+                    f"Validity {body.effective_from}..{body.effective_to or 'open'} overlaps version {old.version} "
+                    f"({old.effective_from}..{old.effective_to or 'open'})"
+                )
     v = TemplateVersion(template_id=t.id, created_by=p.email, modified_by=p.email, **body.model_dump())
     db.add(v)
-    t.current_version = body.version
+    await db.flush()
+    await db.refresh(t, attribute_names=["versions"])
+    eff = effective_template_version(t.versions)
+    t.current_version = eff.version if eff else "0.0"
     await audit(db, p.email, "template.version_added", "template", t.id, {"version": body.version})
     await db.commit()
-    await db.refresh(t)
+    await db.refresh(t, attribute_names=["versions"])
     return S.template(t)
 
 
@@ -79,6 +99,8 @@ async def get_standard(standard_pk: str, db: AsyncSession = Depends(get_db), _: 
 async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
     if (await db.execute(select(Standard).where(Standard.standard_id == body.standard_id))).scalar_one_or_none():
         raise ConflictError("Standard ID already exists")
+    if body.domain not in STANDARD_DOMAINS:
+        raise ValidationFailed(f"Unknown domain '{body.domain}'", {"allowed": list(STANDARD_DOMAINS)})
     data = body.model_dump(exclude={"content"})
     s = Standard(description=body.content.split("\n")[0][:500], created_by=p.email, modified_by=p.email, **data)
     s.versions = [StandardVersion(version=body.version, content=body.content, effective_date=body.effective_date, approval_status=body.approval_status)]
@@ -90,7 +112,8 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
     s.versions[0].indexed = True
     await audit(db, p.email, "standard.created", "standard", s.id, {"standard_id": s.standard_id})
     await db.commit()
-    return S.standard(await db.get(Standard, s.id))
+    await db.refresh(s, attribute_names=["versions"])
+    return S.standard(s)
 
 
 @router.post("/standards/{standard_pk}/versions", status_code=201)
@@ -113,18 +136,25 @@ async def upload_standard_document(
     db: AsyncSession = Depends(get_db),
     p: Principal = Depends(require("standard:manage")),
 ):
-    from datetime import date
-
     s = await db.get(Standard, standard_pk)
     if s is None:
         raise NotFoundError("Standard not found")
     data = await file.read(20 * 1024 * 1024 + 1)
     if len(data) > 20 * 1024 * 1024:
         raise ValidationFailed("File exceeds 20 MB")
-    fmt, text = extract_text(file.filename or "upload", data)
+    if approval_status not in ("draft", "approved", "retired"):
+        raise ValidationFailed("approval_status must be draft, approved or retired")
+    try:
+        eff = date.fromisoformat(effective_date)
+    except ValueError:
+        raise ValidationFailed("effective_date must be an ISO date (YYYY-MM-DD)") from None
+    try:
+        fmt, text = extract_text(file.filename or "upload", data)
+    except UnreadableDocument as e:
+        raise ValidationFailed(str(e)) from None
     if len(text.strip()) < 20:
         raise ValidationFailed("No extractable text in the document")
-    return await _add_version(db, s, version, text, date.fromisoformat(effective_date), approval_status, p, file.filename, fmt)
+    return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt)
 
 
 async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt):
@@ -144,8 +174,11 @@ async def _add_version(db, s: Standard, version, content, effective_date, approv
     v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content)
     v.indexed = True
     db.add(v)
-    if approval_status == "approved":
-        s.version, s.effective_date = version, effective_date
+    await db.flush()
+    await db.refresh(s, attribute_names=["versions"])
+    cur = current_standard_version(s.versions)
+    if cur:
+        s.version, s.effective_date, s.approval_status = cur.version, cur.effective_date, "approved"
     await audit(db, p.email, "standard.version_added", "standard", s.id, {"version": version, "chunks": v.chunk_count, "source": file_name})
     await db.commit()
     await db.refresh(s)

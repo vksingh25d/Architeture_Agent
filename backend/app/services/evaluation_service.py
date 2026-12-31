@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
+from app.core.versioning import effective_template_version
 from app.document_processing.extractor import extract_raw, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
@@ -78,8 +79,7 @@ async def create_evaluation(db: AsyncSession, architecture: Architecture, actor:
 
 def _effective_version(versions: list[TemplateVersion], on: date | None = None) -> TemplateVersion | None:
     on = on or date.today()
-    valid = [v for v in versions if v.effective_from <= on and (v.effective_to is None or v.effective_to >= on)]
-    return sorted(valid, key=lambda v: v.effective_from)[-1] if valid else (versions[-1] if versions else None)
+    return effective_template_version(versions, on)
 
 
 async def extract_model(db: AsyncSession, architecture: Architecture) -> CanonicalArchitecture:

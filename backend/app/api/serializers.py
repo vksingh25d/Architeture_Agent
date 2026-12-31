@@ -1,3 +1,6 @@
+from datetime import date
+
+from app.core.versioning import current_standard_version, effective_template_version, version_key
 from app.models.entities import (
     AgentExecution,
     Approval,
@@ -195,10 +198,13 @@ def waiver(w: Waiver) -> dict:
     }
 
 
-def template_version(v: TemplateVersion) -> dict:
+def template_version(v: TemplateVersion, current_id: str | None = None) -> dict:
+    today = date.today()
+    state = "scheduled" if v.effective_from > today else "expired" if v.effective_to and v.effective_to < today else "effective"
     return {
         "id": v.id,
         "version": v.version,
+        "state": "current" if v.id == current_id else state,
         "effective_from": v.effective_from.isoformat(),
         "effective_to": v.effective_to.isoformat() if v.effective_to else None,
         "mandatory_sections": v.mandatory_sections,
@@ -213,19 +219,23 @@ def template_version(v: TemplateVersion) -> dict:
 
 
 def template(t: ArchitectureTemplate) -> dict:
+    eff = effective_template_version(t.versions)
     return {
         "id": t.id,
         "code": t.code,
         "name": t.name,
         "architecture_type": t.architecture_type,
         "description": t.description,
-        "current_version": t.current_version,
+        "current_version": eff.version if eff else None,
+        "current_version_id": eff.id if eff else None,
         "is_active": t.is_active,
-        "versions": [template_version(v) for v in t.versions],
+        "versions": [template_version(v, eff.id if eff else None) for v in t.versions],
     }
 
 
 def standard(s: Standard, with_content: bool = False) -> dict:
+    cur = current_standard_version(s.versions)
+    today = date.today()
     out = {
         "id": s.id,
         "standard_id": s.standard_id,
@@ -249,10 +259,16 @@ def standard(s: Standard, with_content: bool = False) -> dict:
                 "approval_status": v.approval_status,
                 "chunk_count": v.chunk_count,
                 "source_file_name": v.source_file_name,
+                "state": "current"
+                if cur is not None and v.id == cur.id
+                else "scheduled"
+                if v.approval_status == "approved" and v.effective_date > today
+                else v.approval_status,
                 **({"content": v.content} if with_content else {}),
             }
-            for v in s.versions
+            for v in sorted(s.versions, key=lambda v: version_key(v.version))
         ],
+        **({"current_content": cur.content if cur else (s.versions[-1].content if s.versions else "")} if with_content else {}),
     }
     return out
 
