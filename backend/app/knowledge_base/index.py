@@ -23,6 +23,7 @@ def tokenize(text: str) -> list[str]:
 
 
 PACK_PARAGRAPHS_ABOVE = 200
+SEARCHABLE = "approved"
 
 
 def chunk_text(text: str, max_words: int = 120, overlap: int = 20) -> list[str]:
@@ -104,6 +105,7 @@ class LocalHybridIndex:
 
     def __init__(self):
         self.chunks: dict[str, Chunk] = {}
+        self._keys: dict[tuple[str, str], list[str]] = {}
 
     def build_chunks(
         self, standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str
@@ -126,18 +128,24 @@ class LocalHybridIndex:
         }
 
     def replace_chunks(self, standard_id: str, version: str, chunks: dict[str, Chunk]) -> int:
-        for key in [k for k, c in self.chunks.items() if c.standard_id == standard_id and c.version == version]:
-            del self.chunks[key]
+        for key in self._keys.pop((standard_id, version), []):
+            self.chunks.pop(key, None)
         self.chunks.update(chunks)
+        if chunks:
+            self._keys[(standard_id, version)] = list(chunks)
         return len(chunks)
 
     def upsert_standard(self, standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
+        """Search only returns approved versions, so a draft or retired version keeps no chunks in memory; its chunk count is still reported."""
+        if approval_status != SEARCHABLE:
+            self.replace_chunks(standard_id, version, {})
+            return len(chunk_text(content))
         return self.replace_chunks(standard_id, version, self.build_chunks(standard_id, name, domain, version, effective_date, approval_status, content))
 
     def _filtered(self, domains: list[str] | None, as_of: date | None) -> list[Chunk]:
         as_of = as_of or date.today()
         latest: dict[str, str] = {}
-        candidates = [c for c in self.chunks.values() if c.approval_status == "approved" and c.effective_date <= as_of and (not domains or c.domain in domains)]
+        candidates = [c for c in self.chunks.values() if c.approval_status == SEARCHABLE and c.effective_date <= as_of and (not domains or c.domain in domains)]
         for c in candidates:
             if c.standard_id not in latest or version_key(c.version) > version_key(latest[c.standard_id]):
                 latest[c.standard_id] = c.version
@@ -226,9 +234,14 @@ def get_index():
 
 
 async def index_standard(standard_id: str, name: str, domain: str, version: str, effective_date: date, approval_status: str, content: str) -> int:
-    """Chunking and embedding run in a worker thread so a large standard does not stall other requests; the swap into the index stays on the event loop."""
+    """Chunking and embedding run in a worker thread so a large standard does not stall other requests; the swap into the index stays on the
+    event loop and touches only that version's chunks. A draft or retired version is only counted, since search never returns it."""
     index = get_index()
     args = (standard_id, name, domain, version, effective_date, approval_status, content)
     if isinstance(index, LocalHybridIndex):
+        if approval_status != SEARCHABLE:
+            count = len(await asyncio.to_thread(chunk_text, content))
+            index.replace_chunks(standard_id, version, {})
+            return count
         return index.replace_chunks(standard_id, version, await asyncio.to_thread(index.build_chunks, *args))
     return await asyncio.to_thread(index.upsert_standard, *args)

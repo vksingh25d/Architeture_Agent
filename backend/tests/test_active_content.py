@@ -103,3 +103,23 @@ async def test_one_user_cannot_hold_every_scan_slot(client, monkeypatch):
     r = await _upload(client, other, pk, "5.9", "tls.html", b"<html><body><h1>TLS</h1><p>All endpoints must use TLS 1.2 or higher.</p></body></html>")
     assert r.status_code == 201 and time.monotonic() - start < 1.9
     assert all(b.status_code == 422 for b in await asyncio.gather(*bombs))
+
+
+X5 = (
+    b'<html><head><meta charset="iso-2022-jp"><title>TLS</title></head><body><p>Legacy labels: '
+    + b" ".join(b"charset=aa%d" % i for i in range(1, 7))
+    + b'</p><h1>\x1b$B$3$s$K$A$O\x1b(B</h1><img src=x o\x1b(Bnerror="alert(1)"></body></html>'
+)
+DECOYS = b" ".join(b"charset=" + c for c in (b"big5", b"euc-kr", b"gbk", b"shift_jis", b"euc-jp", b"gb18030", b"windows-1252", b"koi8-r"))
+
+
+def test_decoy_charset_labels_do_not_hide_an_iso_2022_jp_reading():
+    assert any("onerror" in t for t in ac._readings(X5))
+    assert any("onerror" in t for t in ac._readings(X5.replace(b"charset=aa1", DECOYS)))
+
+
+async def test_decoy_charset_labels_are_refused_at_upload(client):
+    admin, pk = await _standard(client)
+    for i, data in enumerate((X5, X5.replace(b"charset=aa1", DECOYS)), start=1):
+        r = await _upload(client, admin, pk, f"7.{i}", "x5.html", data)
+        assert r.status_code == 422, r.text[:200]

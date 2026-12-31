@@ -6,7 +6,6 @@ in seconds. Run as a module, it reads a file on stdin and prints 1 (active conte
 with a time and memory limit."""
 
 import asyncio
-import codecs
 import re
 import sys
 import weakref
@@ -46,19 +45,29 @@ def decode(data: bytes) -> str:
     return data.decode("utf-8-sig", "ignore")
 
 
+# Labels, per the WHATWG Encoding Standard, of the multi-byte encodings a browser can read a page in. Every other encoding a page can declare
+# is single-byte and keeps ASCII bytes as they are, so its tags read the same as in the default reading.
+_MULTIBYTE = {
+    **dict.fromkeys(("big5", "big5-hkscs", "cn-big5", "csbig5", "x-x-big5"), "big5hkscs"),
+    **dict.fromkeys(("cseucpkdfmtjapanese", "euc-jp", "x-euc-jp"), "euc_jp"),
+    **dict.fromkeys(("csiso2022jp", "iso-2022-jp"), "iso2022_jp"),
+    **dict.fromkeys(("csshiftjis", "ms932", "ms_kanji", "shift-jis", "shift_jis", "sjis", "windows-31j", "x-sjis"), "cp932"),
+    **dict.fromkeys(
+        ("cseuckr", "csksc56011987", "euc-kr", "iso-ir-149", "korean", "ks_c_5601-1987", "ks_c_5601-1989", "ksc5601", "ksc_5601", "windows-949"), "cp949"
+    ),
+    **dict.fromkeys(("chinese", "csgb2312", "csiso58gb231280", "gb18030", "gb2312", "gb_2312", "gb_2312-80", "gbk", "iso-ir-58", "x-gbk"), "gb18030"),
+}
+
+
 def _readings(data: bytes) -> list[str]:
-    """Every way a browser might decode the file: as read above, in each charset it declares, and as ISO-2022-JP when escape bytes appear,
-    since browsers detect that encoding from them."""
+    """Every way a browser might decode the file: as read above, in each multi-byte encoding it declares, and as ISO-2022-JP when escape
+    bytes appear, since browsers detect that encoding from them. There are only six such encodings, so every one declared is read and
+    decoy labels cannot crowd one out."""
     texts = [decode(data)]
-    names = {m.group(1).decode().lower() for m in _CHARSET.finditer(data)} | ({"iso-2022-jp"} if b"\x1b" in data else set())
-    for name in sorted(names)[:6]:
-        try:
-            codec = codecs.lookup(name).name
-        except LookupError:
-            continue
-        if codec.startswith(("utf-8", "utf_8", "utf-16", "utf_16", "utf-32", "utf_32")):
-            continue
-        text = data.decode(codec, "replace")
+    labels = {m.group(1).decode().lower() for m in _CHARSET.finditer(data)}
+    names = {_MULTIBYTE[label] for label in labels if label in _MULTIBYTE} | ({"iso2022_jp"} if b"\x1b" in data else set())
+    for name in sorted(names):
+        text = data.decode(name, "replace")
         if text not in texts:
             texts.append(text)
     return texts
