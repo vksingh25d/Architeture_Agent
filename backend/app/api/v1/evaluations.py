@@ -86,6 +86,9 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
         .scalars()
         .first()
     )
+    superseded = (
+        latest is not None and latest.id != ev.id and ev.status == "completed" and ev.completed_at is not None and latest.completed_at > ev.completed_at
+    )
     graph_stats = graph_checks.stats(CanonicalArchitecture.model_validate(ev.canonical_model)) if ev.canonical_model else None
     return {
         **S.evaluation(ev, include_model=True),
@@ -94,7 +97,8 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
         "graph_stats": graph_stats,
         "approvals": [S.approval(x) for x in approvals],
         "open_blocking_findings": [f.finding_ref for f in blockers],
-        "superseded_by": latest.reference if latest is not None and latest.id != ev.id else None,
+        "superseded_by": latest.reference if superseded else None,
+        "superseded_by_id": latest.id if superseded else None,
     }
 
 

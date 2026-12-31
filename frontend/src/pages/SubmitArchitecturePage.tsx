@@ -24,7 +24,7 @@ const schema = z.object({
   architecture_type: z.enum(ARCH_TYPES as [string, ...string[]]),
   environment: z.enum(['dev', 'test', 'uat', 'prod']),
   template_id: z.string().optional(),
-  document_version: z.string().min(1).max(30),
+  document_version: z.string().regex(/^\d{1,3}\.\d{1,3}$/, 'Use a version like 1.0'),
 });
 type FormValues = z.infer<typeof schema>;
 

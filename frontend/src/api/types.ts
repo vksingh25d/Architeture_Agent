@@ -20,14 +20,14 @@ export interface ScoringExplanation {
   lines?: string[]; risk_counts?: Record<string, number>; blocking_findings?: string[]; summary?: string; outcome_label?: string;
   [k: string]: unknown;
 }
-export interface Approval { id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_at?: string }
+export interface Approval { architecture_name?: string | null; evaluation_reference?: string | null; id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_at?: string }
 export interface Evaluation {
   id: string; reference: string; architecture_id: string; architecture_name: string; architecture_type: string; status: string;
   stage: string; progress: number; attempt: number; started_at: string | null; completed_at: string | null; duration_seconds: number | null;
   overall_score: number | null; outcome: string | null; auto_approval_blocked: boolean; scoring_explanation: ScoringExplanation | null;
   supervisor_plan: Record<string, any> | null; error_message: string | null; total_input_tokens: number; total_output_tokens: number;
   estimated_cost_usd: number; is_demo: boolean; created_by: string; created_date: string;
-  canonical_model?: CanonicalModel | null; scores?: DomainScore[]; agent_executions?: AgentExecution[]; approvals?: Approval[]; open_blocking_findings?: number; superseded_by?: string | null; graph_stats?: Record<string, any> | null;
+  canonical_model?: CanonicalModel | null; scores?: DomainScore[]; agent_executions?: AgentExecution[]; approvals?: Approval[]; open_blocking_findings?: string[]; superseded_by?: string | null; superseded_by_id?: string | null; graph_stats?: Record<string, any> | null;
 }
 export interface DomainScore {
   domain: string; weight: number; score: number; weighted_score: number; status: string; controls_evaluated: number;
@@ -48,7 +48,7 @@ export interface Finding {
   created_by: string; modified_by: string; modified_date: string; recommendations?: Recommendation[]; evidence?: Evidence[]; waivers?: Waiver[];
 }
 export interface Approval { id: string; evaluation_id: string; architecture_id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_by_role: string; created_date: string }
-export interface Waiver { finding_ref?: string | null; finding_title?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
+export interface Waiver { finding_ref?: string | null; finding_title?: string | null; architecture_name?: string | null; evaluation_reference?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
 export interface TemplateVersion {
   id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: unknown[];
   required_metadata: string[]; required_components: unknown[]; expected_relationships: unknown[]; applicable_standards: string[]; state?: 'current' | 'effective' | 'scheduled' | 'expired';

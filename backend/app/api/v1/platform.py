@@ -115,7 +115,7 @@ DECISION_STATUSES = ("pending_review", "escalated", "deferred", "approved", "app
 
 
 def _r1(x: float) -> float:
-    return float(Decimal(str(x)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+    return float(Decimal(str(round(x, 9))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def _avg(values: list[float]) -> float | None:

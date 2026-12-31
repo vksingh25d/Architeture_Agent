@@ -30,7 +30,7 @@ class ArchitectureCreate(BaseModel):
     environment: Literal["dev", "test", "uat", "prod"] = "dev"
     template_id: str | None = None
     applicable_standards: list[str] = Field(default_factory=list)
-    document_version: str = Field(default="1.0", max_length=30)
+    document_version: str = Field(default="1.0", pattern=r"^\d{1,3}\.\d{1,3}$")
 
 
 class ArchitectureUpdate(BaseModel):

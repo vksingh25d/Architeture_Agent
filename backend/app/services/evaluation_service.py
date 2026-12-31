@@ -4,7 +4,7 @@ import asyncio
 import secrets
 from datetime import date
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.specialists import SPECIALISTS
@@ -217,6 +217,14 @@ async def process_evaluation(evaluation_id: str) -> None:
             if ev.status == "cancelled":
                 raise EvaluationCancelled
             await _persist_results(db, ev, state)
+            done = await db.execute(
+                update(Evaluation)
+                .where(Evaluation.id == ev.id, Evaluation.status != "cancelled")
+                .values(status="completed")
+                .execution_options(synchronize_session=False)
+            )
+            if done.rowcount == 0:
+                raise EvaluationCancelled
             ev.status, ev.stage, ev.progress, ev.completed_at = "completed", "completed", 100, utcnow()
             ev.duration_seconds = round((ev.completed_at - _aware(ev.started_at)).total_seconds(), 2)
             arch.status = "pending_review"
@@ -394,6 +402,15 @@ async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> Non
 async def cancel(db: AsyncSession, ev: Evaluation, actor: str) -> Evaluation:
     if ev.status in TERMINAL:
         raise ConflictError(f"Evaluation is already {ev.status}")
+    res = await db.execute(
+        update(Evaluation)
+        .where(Evaluation.id == ev.id, Evaluation.status.notin_(TERMINAL))
+        .values(status="cancelled", stage="cancelled")
+        .execution_options(synchronize_session=False)
+    )
+    if res.rowcount == 0:
+        await db.rollback()
+        raise ConflictError("The evaluation finished before it could be cancelled")
     ev.status, ev.stage = "cancelled", "cancelled"
     ev.architecture.status = "submitted"
     await audit(db, actor, "evaluation.cancelled", "evaluation", ev.id)
@@ -402,6 +419,8 @@ async def cancel(db: AsyncSession, ev: Evaluation, actor: str) -> Evaluation:
 
 async def get_or_404(db: AsyncSession, evaluation_id: str) -> Evaluation:
     ev = await db.get(Evaluation, evaluation_id)
+    if ev is None:
+        ev = (await db.execute(select(Evaluation).where(Evaluation.reference == evaluation_id))).scalars().first()
     if ev is None:
         raise NotFoundError("Evaluation not found")
     return ev

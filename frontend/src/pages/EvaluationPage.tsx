@@ -1,10 +1,7 @@
 import { Fragment } from 'react';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { CheckCircle, Error as ErrorIcon, HourglassEmpty, Replay, SkipNext, Sync } from '@mui/icons-material';
-import {
-  Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, Grid, LinearProgress, List, ListItem, ListItemIcon, ListItemText, MenuItem,
-  Stack, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography,
-} from '@mui/material';
+import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, Grid, LinearProgress, List, ListItem, ListItemIcon, ListItemText, MenuItem, Stack, Tab, Table, TableBody, TableCell, TableHead, TablePagination, TableRow, Tabs, TextField, Typography } from '@mui/material';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState, type ReactElement } from 'react';
 import { Controller, useForm } from 'react-hook-form';
@@ -52,7 +49,7 @@ export default function EvaluationPage() {
       <ErrorAlert error={actionError} />
       {live && <Progress ev={ev} />}
       {ev.status === 'cancelled' && <Alert severity="warning" sx={{ mb: 2 }}>This evaluation was cancelled before it finished, so it has no score. Retry to run it again.</Alert>}
-      {ev.superseded_by && <Alert severity="info" sx={{ mb: 2 }}>A newer evaluation of this architecture exists; ARB decisions apply to the latest run only. <a href={`/evaluations/${ev.superseded_by}`}>Open the latest run</a></Alert>}
+      {ev.superseded_by && <Alert severity="info" sx={{ mb: 2 }}>A newer evaluation of this architecture exists; ARB decisions apply to the latest run only. <a href={`/evaluations/${ev.superseded_by_id ?? ev.superseded_by}`}>Open the latest run</a></Alert>}
       {(ev.approvals ?? []).map((a) => (
         <Alert key={a.id} severity={a.decision.startsWith('approved') ? 'success' : a.decision === 'rejected' ? 'error' : 'info'} sx={{ mb: 2 }}>
           <b>ARB decision: {humanize(a.decision)}</b> by {a.decided_by}{a.decided_at ? ` on ${a.decided_at.slice(0, 10)}` : ''}. {a.comments}
@@ -67,7 +64,7 @@ export default function EvaluationPage() {
             <Box sx={{ flex: 1 }}>
               <Stack direction="row" spacing={1} sx={{ mb: 1 }}><StatusChip status={ev.outcome} /><StatusChip status={ev.status} /></Stack>
               <Typography>{ev.scoring_explanation?.summary}</Typography>
-              {ev.auto_approval_blocked && (
+              {(ev.open_blocking_findings?.length ?? 0) > 0 && (
                 <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.scoring_explanation?.blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
               )}
             </Box>
@@ -165,7 +162,7 @@ function Findings({ ev }: { ev: Evaluation }) {
   const set = (k: keyof typeof filters) => (e: React.ChangeEvent<HTMLInputElement>) => { setFilters({ ...filters, [k]: e.target.value }); setPage(0); };
   const opts: Record<keyof typeof filters, string[]> = {
     severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: (ev.scores ?? []).map((s) => s.domain),
-    evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_human_review', 'not_applicable'], method: ['rule', 'graph', 'rag', 'template'],
+    evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable'], method: ['rule', 'graph', 'rag', 'template'],
   };
   return (
     <Box>
@@ -193,7 +190,7 @@ function Findings({ ev }: { ev: Evaluation }) {
         </TableBody>
       </Table>
       <TablePagination component="div" count={data?.total ?? 0} page={page} rowsPerPage={25} rowsPerPageOptions={[25]} onPageChange={(_, p) => setPage(p)} />
-      <FindingDrawer id={selected} model={ev.canonical_model} onClose={() => setSelected(undefined)} />
+      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} onClose={() => setSelected(undefined)} />
     </Box>
   );
 }
@@ -203,7 +200,9 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
   const can = useAuth((s) => s.can);
   const [comment, setComment] = useState('');
   const [waiver, setWaiver] = useState(false);
-  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment }));
+  const [changes, setChanges] = useState({ severity: '', evaluation_status: '', assigned_owner: '', remediation_status: '' });
+  const changed = Object.fromEntries(Object.entries(changes).filter(([, v]) => v));
+  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
   return (
     <Drawer anchor="right" open={!!id} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 620 }, p: 3 } }}>
       {f && (
@@ -229,8 +228,17 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
               <Typography variant="h6">Architect review</Typography>
               <ErrorAlert error={review.error} />
               <TextField fullWidth multiline minRows={2} label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} sx={{ my: 1 }} />
+              <Typography variant="caption" color="text.secondary">For a modified review, pick what changes:</Typography>
+              <Stack direction="row" sx={{ my: 1, flexWrap: 'wrap', gap: 1 }}>
+                {([['severity', 'Severity', ['critical', 'high', 'medium', 'low', 'informational']], ['evaluation_status', 'Status', ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable']], ['remediation_status', 'Remediation', ['open', 'in_progress', 'resolved']]] as const).map(([k, label, opts]) => (
+                  <TextField key={k} select size="small" label={label} value={changes[k]} onChange={(e) => setChanges({ ...changes, [k]: e.target.value })} sx={{ minWidth: 150 }}>
+                    <MenuItem value="">Unchanged</MenuItem>{opts.map((o) => <MenuItem key={o} value={o}>{humanize(o)}</MenuItem>)}
+                  </TextField>
+                ))}
+                <TextField size="small" label="Owner" value={changes.assigned_owner} onChange={(e) => setChanges({ ...changes, assigned_owner: e.target.value })} />
+              </Stack>
               <Stack direction="row" spacing={1}>
-                {['accepted', 'rejected', 'modified'].map((d) => <Button key={d} variant={d === 'accepted' ? 'contained' : 'outlined'} disabled={comment.length < 3 || review.isPending} onClick={() => review.mutate({ decision: d })}>{humanize(d)}</Button>)}
+                {['accepted', 'rejected', 'modified'].map((d) => <Button key={d} variant={d === 'accepted' ? 'contained' : 'outlined'} disabled={comment.length < 3 || review.isPending || (d === 'modified' && !Object.keys(changed).length)} onClick={() => review.mutate({ decision: d })}>{humanize(d)}</Button>)}
               </Stack>
             </Box>
           )}
@@ -290,7 +298,7 @@ function Agents({ ev }: { ev: Evaluation }) {
       <TableBody>
         {execs.map((x) => {
           const fs = byAgent(x.agent_name);
-          const review = fs.filter((f) => ['requires_human_review', 'insufficient_evidence'].includes(f.evaluation_status)).length;
+          const review = fs.filter((f) => ['requires_review', 'insufficient_evidence'].includes(f.evaluation_status)).length;
           return (
             <Fragment key={x.id}>
               <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(open === x.id ? null : x.id)} aria-expanded={open === x.id}>
@@ -375,17 +383,21 @@ function Decision({ ev }: { ev: Evaluation }) {
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof decisionSchema>>({ resolver: zodResolver(decisionSchema), defaultValues: { decision: 'approved_with_conditions', comments: '', conditions: '' } });
   if (!can('approval:decide')) return <Alert severity="info">Only ARB reviewers can record a decision. Sign in as the ARB reviewer demo user.</Alert>;
   if (user?.email === ev.created_by) return <Alert severity="warning">You started this evaluation, so you cannot approve it (segregation of duties).</Alert>;
+  const final = ev.approvals?.find((a) => !['deferred', 'escalated'].includes(a.decision));
+  if (final && !done) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
+  if (ev.superseded_by) return <Alert severity="info">A newer evaluation exists. Record the ARB decision on the latest run.</Alert>;
   async function send(v: z.infer<typeof decisionSchema>) {
     try {
       await api.post(`/evaluations/${ev.id}/approvals`, { decision: v.decision, comments: v.comments, conditions: v.conditions.split('\n').map((c) => c.trim()).filter(Boolean) });
+      setError(null);
       setDone(v.decision);
-      qc.invalidateQueries({ queryKey: ['pending-reviews'] });
+      qc.invalidateQueries();
     } catch (e) { setError(e); }
     setConfirm(null);
   }
   return (
     <Section title="Record ARB decision">
-      {ev.auto_approval_blocked && <Alert severity="error" sx={{ mb: 2 }}>Mandatory critical controls failed. Approval is refused until each blocking finding is resolved or has an approved waiver.</Alert>}
+      {(ev.open_blocking_findings?.length ?? 0) > 0 && <Alert severity="error" sx={{ mb: 2 }}>Mandatory critical controls failed. Approval is refused until each blocking finding is resolved or has an approved waiver.</Alert>}
       <ErrorAlert error={error} />
       {done && <Alert severity="success" sx={{ mb: 2 }}>Decision recorded: {humanize(done)}</Alert>}
       <Stack component="form" spacing={2} onSubmit={handleSubmit((v) => setConfirm(v))} noValidate>

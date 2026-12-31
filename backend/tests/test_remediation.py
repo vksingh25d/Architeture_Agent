@@ -154,3 +154,14 @@ async def test_standard_retire_edit_and_bad_domain(client):
     r = await client.patch(f"/api/v1/standards/{std['id']}", json={"owner": "Platform team", "severity": "critical"}, headers=admin)
     assert r.status_code == 200 and r.json()["severity"] == "critical"
     assert (await client.patch(f"/api/v1/standards/{std['id']}", json={"domain": "x"}, headers=admin)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_document_version_and_reference_lookup(client):
+    ea = await _headers(client)
+    body = {"name": "Bad version", "domain": "R&D", "architecture_type": "solution", "document_version": "final"}
+    assert (await client.post("/api/v1/architectures", json=body, headers=ea)).status_code == 422
+    evs = (await client.get("/api/v1/evaluations", headers=ea)).json()["items"]
+    if evs:
+        r = await client.get(f"/api/v1/evaluations/{evs[0]['reference']}", headers=ea)
+        assert r.status_code == 200 and r.json()["id"] == evs[0]["id"]

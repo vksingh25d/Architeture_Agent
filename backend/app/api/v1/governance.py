@@ -51,11 +51,54 @@ async def get_finding(finding_id: str, db: AsyncSession = Depends(get_db), _: Pr
     return {**S.finding(f, recs, ev), "waivers": [S.waiver(w) for w in waivers]}
 
 
+async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
+    ev = await db.get(Evaluation, evaluation_id)
+    final = (
+        (await db.execute(select(Approval).where(Approval.evaluation_id == evaluation_id, Approval.decision.notin_(["deferred", "escalated"]))))
+        .scalars()
+        .first()
+    )
+    if final is not None:
+        raise ConflictError(f"Evaluation {ev.reference} has a final ARB decision ({final.decision.replace('_', ' ')}); its findings and waivers are locked")
+    latest = (
+        (
+            await db.execute(
+                select(Evaluation)
+                .where(Evaluation.architecture_id == ev.architecture_id, Evaluation.status == "completed")
+                .order_by(Evaluation.completed_at.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if latest is not None and latest.id != ev.id:
+        raise ConflictError(
+            f"Evaluation {ev.reference} is superseded by {latest.reference}; review the latest run", details={"latest_evaluation_id": latest.id}
+        )
+
+
+async def _with_context(db: AsyncSession, page: dict) -> dict:
+    ids = {i["evaluation_id"] for i in page["items"] if i.get("evaluation_id")}
+    if ids:
+        rows = (
+            await db.execute(
+                select(Evaluation.id, Evaluation.reference, Architecture.name)
+                .join(Architecture, Architecture.id == Evaluation.architecture_id)
+                .where(Evaluation.id.in_(ids))
+            )
+        ).all()
+        info = {r[0]: (r[1], r[2]) for r in rows}
+        for i in page["items"]:
+            i["evaluation_reference"], i["architecture_name"] = info.get(i.get("evaluation_id"), (None, None))
+    return page
+
+
 @router.post("/findings/{finding_id}/review")
 async def review_finding(finding_id: str, body: FindingReview, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("finding:review"))):
     f = await db.get(Finding, finding_id)
     if f is None:
         raise NotFoundError("Finding not found")
+    await _ensure_reviewable(db, f.evaluation_id)
     fields = ("severity", "evaluation_status", "assigned_owner", "remediation_status")
     before = {k: getattr(f, k) for k in fields}
     changes = {k: getattr(body, k) for k in fields if getattr(body, k) is not None and getattr(body, k) != getattr(f, k)}
@@ -176,7 +219,7 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         db,
         ev.architecture.solution_architect or ev.created_by,
         f"ARB decision: {body.decision.replace('_', ' ')}",
-        f"{ev.architecture.name}: {body.comments}",
+        f"{ev.architecture.name}: {body.comments}" + (f" Conditions: {'; '.join(body.conditions)}" if body.conditions else ""),
         f"/architectures/{ev.architecture_id}",
     )
     await db.commit()
@@ -185,7 +228,7 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
 
 @router.get("/approvals")
 async def list_approvals(params: PageParams = Depends(page_params), db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
-    return await paginate(db, select(Approval).order_by(Approval.created_date.desc()), params, Approval, S.approval, set())
+    return await _with_context(db, await paginate(db, select(Approval).order_by(Approval.created_date.desc()), params, Approval, S.approval, set()))
 
 
 @router.get("/reviews/pending")
@@ -202,6 +245,7 @@ async def request_waiver(body: WaiverCreate, db: AsyncSession = Depends(get_db),
     f = await db.get(Finding, body.finding_id)
     if f is None:
         raise NotFoundError("Finding not found")
+    await _ensure_reviewable(db, f.evaluation_id)
     if f.evaluation_status not in ("non_compliant", "partially_compliant"):
         raise ConflictError("Waivers can only be requested for non-compliant findings")
     existing = (await db.execute(select(Waiver).where(Waiver.finding_id == f.id, Waiver.status.in_(["requested", "approved"])))).scalars().first()
@@ -234,7 +278,7 @@ async def list_waivers(
     stmt = select(Waiver).order_by(Waiver.created_date.desc())
     if status:
         stmt = stmt.where(Waiver.status == status)
-    return await paginate(db, stmt, params, Waiver, S.waiver, set())
+    return await _with_context(db, await paginate(db, stmt, params, Waiver, S.waiver, set()))
 
 
 @router.post("/waivers/{waiver_id}/decision")
@@ -246,6 +290,7 @@ async def decide_waiver(waiver_id: str, body: WaiverDecision, db: AsyncSession =
         raise ConflictError(f"Waiver already {w.status}")
     if w.created_by == p.email:
         raise ForbiddenError("A requester cannot approve their own waiver")
+    await _ensure_reviewable(db, w.evaluation_id)
     w.status, w.approved_by, w.modified_by, w.decision_comment = body.decision, p.email, p.email, body.comment
     f = await db.get(Finding, w.finding_id)
     if body.decision == "approved":

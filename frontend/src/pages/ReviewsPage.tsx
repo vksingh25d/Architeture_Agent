@@ -1,4 +1,4 @@
-import { Alert, Box, Card, CardActions, CardContent, Grid, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography, Button } from '@mui/material';
+import { Alert, Box, Button, Card, CardActions, CardContent, Grid, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useNavigate } from 'react-router-dom';
 import { useApprovals, usePendingReviews } from '../api/hooks';
 import { ErrorAlert, Loading, PageHeader, ScoreGauge, Section, StatusChip, fmtDate } from '../components/common';
@@ -35,11 +35,11 @@ export default function ReviewsPage() {
       </Grid>
       <Section title="Decision history">
         <Table size="small" aria-label="Decision history">
-          <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Decision</TableCell><TableCell>By</TableCell><TableCell>Comments</TableCell><TableCell>Conditions</TableCell></TableRow></TableHead>
+          <TableHead><TableRow><TableCell>Date</TableCell><TableCell>Architecture</TableCell><TableCell>Decision</TableCell><TableCell>By</TableCell><TableCell>Comments</TableCell><TableCell>Conditions</TableCell></TableRow></TableHead>
           <TableBody>
             {approvals?.items.map((a) => (
               <TableRow key={a.id} hover onClick={() => nav(`/evaluations/${a.evaluation_id}`)} sx={{ cursor: 'pointer' }}>
-                <TableCell>{fmtDate(a.created_date)}</TableCell><TableCell><StatusChip status={a.decision} /></TableCell><TableCell>{a.decided_by}</TableCell>
+                <TableCell>{fmtDate(a.created_date)}</TableCell><TableCell>{a.architecture_name ?? '–'}<Typography variant="caption" display="block" color="text.secondary">{a.evaluation_reference}</Typography></TableCell><TableCell><StatusChip status={a.decision} /></TableCell><TableCell>{a.decided_by}</TableCell>
                 <TableCell>{a.comments}</TableCell><TableCell>{a.conditions.join('; ')}</TableCell>
               </TableRow>
             ))}
