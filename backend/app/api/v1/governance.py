@@ -1,0 +1,206 @@
+"""Findings review, ARB approvals and waivers. Agents never approve: every decision here requires a human principal."""
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import serializers as S
+from app.api.deps import PageParams, page_params, paginate
+from app.core.database import get_db
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError
+from app.core.security import Principal, require
+from app.models.entities import Approval, Evaluation, EvidenceReference, Finding, Recommendation, Waiver
+from app.schemas.api import ApprovalDecision, FindingReview, WaiverCreate, WaiverDecision
+from app.services import evaluation_service as svc
+from app.services.audit import audit, notify
+
+router = APIRouter(tags=["governance"])
+
+
+@router.get("/evaluations/{evaluation_id}/findings")
+async def list_findings(
+    evaluation_id: str,
+    params: PageParams = Depends(page_params),
+    severity: str | None = None,
+    domain: str | None = None,
+    status: str | None = Query(None, alias="evaluation_status"),
+    method: str | None = None,
+    search: str | None = Query(None, max_length=100),
+    db: AsyncSession = Depends(get_db),
+    _: Principal = Depends(require("architecture:read")),
+):
+    stmt = select(Finding).where(Finding.evaluation_id == evaluation_id)
+    for col, val in ((Finding.severity, severity), (Finding.domain, domain), (Finding.evaluation_status, status), (Finding.evaluation_method, method)):
+        if val:
+            stmt = stmt.where(col == val)
+    if search:
+        stmt = stmt.where(Finding.title.ilike(f"%{search}%"))
+    if not params.sort:
+        stmt = stmt.order_by(Finding.finding_ref)
+    return await paginate(db, stmt, params, Finding, S.finding, {"severity", "domain", "evaluation_status", "confidence", "finding_ref"})
+
+
+@router.get("/findings/{finding_id}")
+async def get_finding(finding_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    f = await db.get(Finding, finding_id)
+    if f is None:
+        raise NotFoundError("Finding not found")
+    recs = (await db.execute(select(Recommendation).where(Recommendation.finding_id == f.id))).scalars().all()
+    ev = (await db.execute(select(EvidenceReference).where(EvidenceReference.finding_id == f.id))).scalars().all()
+    waivers = (await db.execute(select(Waiver).where(Waiver.finding_id == f.id))).scalars().all()
+    return {**S.finding(f, recs, ev), "waivers": [S.waiver(w) for w in waivers]}
+
+
+@router.post("/findings/{finding_id}/review")
+async def review_finding(finding_id: str, body: FindingReview, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("finding:review"))):
+    f = await db.get(Finding, finding_id)
+    if f is None:
+        raise NotFoundError("Finding not found")
+    before = {"severity": f.severity, "evaluation_status": f.evaluation_status}
+    f.review_decision, f.architect_comment, f.modified_by = body.decision, body.comment, p.email
+    for field in ("severity", "evaluation_status", "assigned_owner", "remediation_status"):
+        if getattr(body, field) is not None:
+            setattr(f, field, getattr(body, field))
+    if body.decision == "rejected":
+        f.remediation_status = "n/a"
+    await audit(
+        db,
+        p.email,
+        "finding.reviewed",
+        "finding",
+        f.id,
+        {"decision": body.decision, "before": before, "after": {"severity": f.severity, "evaluation_status": f.evaluation_status}, "comment": body.comment},
+    )
+    await db.commit()
+    return S.finding(f)
+
+
+@router.post("/evaluations/{evaluation_id}/approvals", status_code=201)
+async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("approval:decide"))):
+    ev = await svc.get_or_404(db, evaluation_id)
+    if ev.status != "completed":
+        raise ConflictError("Only completed evaluations can be decided")
+    if p.email.startswith("agent:") or p.email == ev.created_by:
+        raise ForbiddenError("The submitter or an agent cannot approve its own evaluation")
+    if body.decision in ("approved", "approved_with_conditions") and ev.auto_approval_blocked:
+        open_blockers = (
+            (
+                await db.execute(
+                    select(Finding).where(
+                        Finding.evaluation_id == ev.id,
+                        Finding.is_mandatory.is_(True),
+                        Finding.severity == "critical",
+                        Finding.evaluation_status == "non_compliant",
+                        Finding.remediation_status.notin_(["waived", "resolved", "n/a"]),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if open_blockers:
+            raise ConflictError(
+                "Mandatory critical controls failed; approve waivers or resolve them first",
+                details={"blocking_findings": [f.finding_ref for f in open_blockers]},
+            )
+    if body.decision == "approved_with_conditions" and not body.conditions:
+        raise ConflictError("Conditions are required for a conditional approval")
+    appr = Approval(
+        evaluation_id=ev.id,
+        architecture_id=ev.architecture_id,
+        decision=body.decision,
+        comments=body.comments,
+        conditions=body.conditions,
+        decided_by=p.email,
+        decided_by_role=", ".join(p.roles),
+        created_by=p.email,
+        modified_by=p.email,
+    )
+    db.add(appr)
+    ev.architecture.status = {
+        "approved": "approved",
+        "approved_with_conditions": "approved_with_conditions",
+        "rejected": "rejected",
+        "changes_requested": "changes_requested",
+        "escalated": "escalated",
+        "deferred": "deferred",
+    }[body.decision]
+    await audit(db, p.email, f"approval.{body.decision}", "evaluation", ev.id, {"comments": body.comments, "conditions": body.conditions})
+    await notify(
+        db,
+        ev.architecture.solution_architect or ev.created_by,
+        f"ARB decision: {body.decision.replace('_', ' ')}",
+        f"{ev.architecture.name}: {body.comments}",
+        f"/architectures/{ev.architecture_id}",
+    )
+    await db.commit()
+    return S.approval(appr)
+
+
+@router.get("/approvals")
+async def list_approvals(params: PageParams = Depends(page_params), db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    return await paginate(db, select(Approval).order_by(Approval.created_date.desc()), params, Approval, S.approval, set())
+
+
+@router.get("/reviews/pending")
+async def pending_reviews(db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    evs = (await db.execute(select(Evaluation).where(Evaluation.status == "completed").order_by(Evaluation.completed_at.desc()))).scalars().all()
+    latest: dict[str, Evaluation] = {}
+    for e in evs:
+        latest.setdefault(e.architecture_id, e)
+    return [S.evaluation(e) for e in latest.values() if e.architecture.status in ("pending_review", "escalated", "deferred")]
+
+
+@router.post("/waivers", status_code=201)
+async def request_waiver(body: WaiverCreate, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("waiver:request"))):
+    f = await db.get(Finding, body.finding_id)
+    if f is None:
+        raise NotFoundError("Finding not found")
+    if f.evaluation_status not in ("non_compliant", "partially_compliant"):
+        raise ConflictError("Waivers can only be requested for non-compliant findings")
+    w = Waiver(
+        finding_id=f.id,
+        evaluation_id=f.evaluation_id,
+        reason=body.reason,
+        owner=body.owner,
+        expiry_date=body.expiry_date,
+        compensating_controls=body.compensating_controls,
+        created_by=p.email,
+        modified_by=p.email,
+    )
+    db.add(w)
+    await db.flush()
+    await audit(db, p.email, "waiver.requested", "waiver", w.id, {"finding": f.finding_ref, "expiry": body.expiry_date.isoformat()})
+    await db.commit()
+    return S.waiver(w)
+
+
+@router.get("/waivers")
+async def list_waivers(
+    params: PageParams = Depends(page_params),
+    status: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: Principal = Depends(require("architecture:read")),
+):
+    stmt = select(Waiver).order_by(Waiver.created_date.desc())
+    if status:
+        stmt = stmt.where(Waiver.status == status)
+    return await paginate(db, stmt, params, Waiver, S.waiver, set())
+
+
+@router.post("/waivers/{waiver_id}/decision")
+async def decide_waiver(waiver_id: str, body: WaiverDecision, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("waiver:approve"))):
+    w = await db.get(Waiver, waiver_id)
+    if w is None:
+        raise NotFoundError("Waiver not found")
+    if w.status != "requested":
+        raise ConflictError(f"Waiver already {w.status}")
+    if w.created_by == p.email:
+        raise ForbiddenError("A requester cannot approve their own waiver")
+    w.status, w.approved_by, w.modified_by = body.decision, p.email, p.email
+    if body.decision == "approved":
+        f = await db.get(Finding, w.finding_id)
+        f.remediation_status = "waived"
+    await audit(db, p.email, f"waiver.{body.decision}", "waiver", w.id, {"comment": body.comment})
+    await db.commit()
+    return S.waiver(w)

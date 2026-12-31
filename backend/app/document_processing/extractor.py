@@ -1,0 +1,171 @@
+"""Turns an uploaded document into the canonical architecture model with confidence and source traceability."""
+
+from app.document_processing.classifier import classify, detect_protocol, properties_from_label
+from app.document_processing.parsers import (
+    RawDiagram,
+    edges_from_text_lines,
+    parse_drawio,
+    parse_pdf,
+    parse_svg,
+    parse_vsdx,
+)
+from app.integrations.document_intelligence import get_document_intelligence
+from app.schemas.canonical import (
+    Boundary,
+    CanonicalArchitecture,
+    Clarification,
+    Component,
+    Connection,
+    ExternalSystem,
+    SourceRef,
+)
+
+LOW_CONFIDENCE = 0.6
+FORMATS = {".drawio": "drawio", ".xml": "drawio", ".vsdx": "vsdx", ".svg": "svg", ".pdf": "pdf", ".png": "image", ".jpg": "image", ".jpeg": "image"}
+
+
+def detect_format(file_name: str) -> str:
+    ext = "." + file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+    return FORMATS.get(ext, "unknown")
+
+
+async def extract_raw(file_format: str, data: bytes, file_name: str) -> RawDiagram:
+    if file_format == "drawio":
+        return parse_drawio(data)
+    if file_format == "vsdx":
+        return parse_vsdx(data)
+    if file_format == "svg":
+        diagram = parse_svg(data)
+    elif file_format == "pdf":
+        diagram = parse_pdf(data)
+        if not diagram.shapes:
+            diagram = await get_document_intelligence().analyze(data, file_name, "application/pdf")
+    elif file_format == "image":
+        diagram = await get_document_intelligence().analyze(data, file_name, "image/*")
+    else:
+        raise ValueError(f"Unsupported format: {file_format}")
+    edges_from_text_lines(diagram)
+    return diagram
+
+
+def normalize(raw: RawDiagram, architecture_id: str, document_id: str | None = None) -> CanonicalArchitecture:
+    components: list[Component] = []
+    externals: list[ExternalSystem] = []
+    boundaries: list[Boundary] = []
+    zones: list[Boundary] = []
+    clarifications: list[Clarification] = []
+    unknown: list[str] = []
+    key_by_element: dict[str, str] = {}
+    containers = {s.element_id: s for s in raw.shapes if s.is_container}
+
+    for shape in raw.shapes:
+        if shape.is_container:
+            low = shape.label.lower()
+            kind = "deployment_zone" if any(k in low for k in ("zone", "subnet", "vnet", "region", "tier")) else "trust_boundary"
+            target = zones if kind == "deployment_zone" else boundaries
+            target.append(Boundary(id=f"BND-{len(boundaries) + len(zones) + 1:03d}", name=shape.label, kind=kind))
+            key_by_element[shape.element_id] = target[-1].id
+            continue
+        ctype, layer, tech, confidence = classify(shape.label, shape.style)
+        key = f"COMP-{len(components) + 1:03d}"
+        key_by_element[shape.element_id] = key
+        zone = containers[shape.parent].label if shape.parent in containers else None
+        comp = Component(
+            id=key,
+            name=shape.label,
+            type=ctype,
+            technology=tech,
+            layer=layer,
+            zone=zone,
+            confidence=round(confidence, 2),
+            source=SourceRef(document_id=document_id, page=shape.page, element_id=shape.element_id, bbox=shape.bbox, extraction_method=raw.method),
+            properties=properties_from_label(shape.label),
+            needs_clarification=confidence < LOW_CONFIDENCE,
+        )
+        components.append(comp)
+        if ctype in ("external_system", "on_premises"):
+            externals.append(ExternalSystem(id=f"EXT-{len(externals) + 1:03d}", name=shape.label))
+        if comp.needs_clarification:
+            unknown.append(shape.label)
+            clarifications.append(
+                Clarification(
+                    element_ref=key, question=f"What is '{shape.label}' (technology and role)?", reason="Label could not be mapped to a known component type"
+                )
+            )
+
+    by_bid = {b.id: b for b in boundaries + zones}
+    for shape in raw.shapes:
+        if shape.parent in containers and shape.element_id in key_by_element and not shape.is_container:
+            by_bid[key_by_element[shape.parent]].component_ids.append(key_by_element[shape.element_id])
+
+    connections: list[Connection] = []
+    for edge in raw.edges:
+        src, dst = key_by_element.get(edge.source), key_by_element.get(edge.target)
+        if not src or not dst or src.startswith("BND") or dst.startswith("BND"):
+            continue
+        protocol = detect_protocol(edge.label)
+        encrypted = None
+        if protocol:
+            encrypted = protocol in ("HTTPS", "TLS1.2", "TLS1.3", "MTLS", "AMQPS", "SFTP", "WSS")
+        connections.append(
+            Connection(
+                id=f"CONN-{len(connections) + 1:03d}",
+                source=src,
+                target=dst,
+                protocol=protocol,
+                label=edge.label or None,
+                direction="bidirectional" if edge.bidirectional else "outbound",
+                encrypted=encrypted,
+                confidence=0.95 if protocol else 0.8,
+                source_ref=SourceRef(document_id=document_id, page=edge.page, element_id=edge.element_id, extraction_method=raw.method),
+            )
+        )
+
+    confidences = [c.confidence for c in components] + [c.confidence for c in connections]
+    return CanonicalArchitecture(
+        architecture_id=architecture_id,
+        title=raw.title,
+        components=components,
+        connections=connections,
+        trust_boundaries=boundaries,
+        deployment_zones=zones,
+        external_systems=[],
+        text_annotations=raw.text,
+        unknown_elements=unknown,
+        clarifications=clarifications,
+        extraction_confidence=round(sum(confidences) / len(confidences), 3) if confidences else 0.0,
+        extraction_methods=[raw.method],
+    )
+
+
+def merge(models: list[CanonicalArchitecture], architecture_id: str) -> CanonicalArchitecture:
+    """Merges models from several documents (e.g. a Draw.io diagram plus a PDF design doc), de-duplicating by name."""
+    if len(models) == 1:
+        return models[0]
+    merged = CanonicalArchitecture(architecture_id=architecture_id, title=next((m.title for m in models if m.title), None))
+    name_to_key: dict[str, str] = {}
+    for model in models:
+        remap: dict[str, str] = {}
+        for comp in model.components:
+            norm = comp.name.lower()
+            if norm in name_to_key:
+                remap[comp.id] = name_to_key[norm]
+                continue
+            new_key = f"COMP-{len(merged.components) + 1:03d}"
+            remap[comp.id] = new_key
+            name_to_key[norm] = new_key
+            merged.components.append(comp.model_copy(update={"id": new_key}))
+        for conn in model.connections:
+            merged.connections.append(
+                conn.model_copy(update={"id": f"CONN-{len(merged.connections) + 1:03d}", "source": remap[conn.source], "target": remap[conn.target]})
+            )
+        for b in model.trust_boundaries + model.deployment_zones:
+            target = merged.trust_boundaries if b.kind == "trust_boundary" else merged.deployment_zones
+            target.append(b.model_copy(update={"component_ids": [remap.get(c, c) for c in b.component_ids]}))
+        merged.text_annotations += model.text_annotations
+        merged.unknown_elements += model.unknown_elements
+        merged.clarifications += [c.model_copy(update={"element_ref": remap.get(c.element_ref, c.element_ref)}) for c in model.clarifications]
+        merged.extraction_methods += model.extraction_methods
+    confs = [c.confidence for c in merged.components]
+    merged.extraction_confidence = round(sum(confs) / len(confs), 3) if confs else 0.0
+    return CanonicalArchitecture.model_validate(merged.model_dump())

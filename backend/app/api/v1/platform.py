@@ -1,0 +1,203 @@
+"""Auth (demo login), dashboard analytics, reports, audit log and notifications."""
+
+from collections import Counter, defaultdict
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import HTMLResponse, Response
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api import serializers as S
+from app.api.deps import PageParams, page_params, paginate
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.core.errors import AppError, NotFoundError
+from app.core.security import Principal, get_principal, issue_demo_token, require
+from app.integrations.document_intelligence import get_document_intelligence
+from app.integrations.llm import get_llm
+from app.integrations.malware import get_scanner
+from app.integrations.storage import get_storage
+from app.knowledge_base.index import get_index
+from app.models.entities import AgentExecution, Architecture, AuditLog, Evaluation, EvaluationScore, Finding, Notification, User
+from app.orchestration.queue import get_queue
+from app.services import report_service as R
+from app.services.audit import audit
+
+router = APIRouter()
+
+
+@router.get("/auth/demo-users", tags=["auth"])
+async def demo_users(db: AsyncSession = Depends(get_db)):
+    if get_settings().auth_mode != "demo":
+        return []
+    users = (await db.execute(select(User).where(User.is_demo.is_(True)))).scalars().all()
+    return [{"email": u.email, "display_name": u.display_name, "roles": [r.name for r in u.roles]} for u in users]
+
+
+@router.post("/auth/demo-login", tags=["auth"])
+async def demo_login(body: dict, db: AsyncSession = Depends(get_db)):
+    if get_settings().auth_mode != "demo":
+        raise AppError("Demo login is disabled; sign in with Microsoft Entra ID")
+    user = (await db.execute(select(User).where(User.email == body.get("email"), User.is_demo.is_(True)))).scalar_one_or_none()
+    if user is None:
+        raise NotFoundError("Unknown demo user")
+    roles = [r.name for r in user.roles]
+    await audit(db, user.email, "auth.demo_login", "user", user.id)
+    await db.commit()
+    return {
+        "access_token": issue_demo_token(user.id, user.email, user.display_name, roles),
+        "token_type": "bearer",
+        "user": {"id": user.id, "email": user.email, "display_name": user.display_name, "roles": roles, "is_demo": True},
+    }
+
+
+@router.get("/auth/me", tags=["auth"])
+async def me(p: Principal = Depends(get_principal)):
+    return {"id": p.user_id, "email": p.email, "display_name": p.name, "roles": p.roles, "permissions": sorted(p.permissions), "is_demo": p.is_demo}
+
+
+@router.get("/system/adapters", tags=["system"])
+async def adapters(_: Principal = Depends(get_principal)):
+    s = get_settings()
+    return {
+        "environment": s.environment,
+        "auth_mode": s.auth_mode,
+        "adapters": {
+            "storage": get_storage().name,
+            "queue": get_queue().name,
+            "llm": get_llm().name,
+            "search": get_index().name,
+            "document_intelligence": get_document_intelligence().name,
+            "malware_scanning": get_scanner().name,
+        },
+    }
+
+
+@router.get("/dashboard", tags=["dashboard"])
+async def dashboard(domain: str | None = None, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    arch_stmt = select(Architecture).where(Architecture.is_deleted.is_(False))
+    if domain:
+        arch_stmt = arch_stmt.where(Architecture.domain == domain)
+    archs = (await db.execute(arch_stmt)).scalars().all()
+    ids = {a.id for a in archs}
+    evals = [e for e in (await db.execute(select(Evaluation).order_by(Evaluation.created_date))).scalars().all() if e.architecture_id in ids]
+    done = [e for e in evals if e.status == "completed"]
+    done_ids = {e.id for e in done}
+    findings = [
+        f
+        for f in (await db.execute(select(Finding).where(Finding.evaluation_status.in_(["non_compliant", "partially_compliant"])))).scalars().all()
+        if f.evaluation_id in done_ids
+    ]
+    scores = [s for s in (await db.execute(select(EvaluationScore))).scalars().all() if s.evaluation_id in done_ids]
+    execs = [x for x in (await db.execute(select(AgentExecution))).scalars().all() if x.evaluation_id in done_ids]
+    trend = defaultdict(list)
+    for e in done:
+        trend[e.completed_at.strftime("%Y-%m-%d")].append(e.overall_score or 0)
+    dom = defaultdict(list)
+    for s in scores:
+        dom[s.domain].append(s.score)
+    agent_stats = defaultdict(lambda: {"runs": 0, "failed": 0, "avg_ms": 0.0, "avg_confidence": 0.0})
+    for x in execs:
+        st = agent_stats[x.agent_name]
+        st["runs"] += 1
+        st["failed"] += x.status == "failed"
+        st["avg_ms"] += x.duration_ms or 0
+        st["avg_confidence"] += x.confidence or 0
+    for st in agent_stats.values():
+        st["avg_ms"] = round(st["avg_ms"] / max(1, st["runs"]))
+        st["avg_confidence"] = round(st["avg_confidence"] / max(1, st["runs"]), 2)
+    return {
+        "totals": {
+            "architectures": len(archs),
+            "evaluations": len(evals),
+            "completed": len(done),
+            "in_progress": sum(e.status in ("queued", "running") for e in evals),
+            "failed": sum(e.status == "failed" for e in evals),
+            "pending_arb_reviews": sum(a.status in ("pending_review", "escalated") for a in archs),
+            "average_score": round(sum(e.overall_score or 0 for e in done) / len(done), 1) if done else None,
+            "average_evaluation_seconds": round(sum(e.duration_seconds or 0 for e in done) / len(done), 2) if done else None,
+        },
+        "architecture_status": dict(Counter(a.status for a in archs)),
+        "evaluation_status": dict(Counter(e.status for e in evals)),
+        "approval_status": dict(
+            Counter(
+                a.status
+                for a in archs
+                if a.status in ("approved", "approved_with_conditions", "rejected", "changes_requested", "pending_review", "escalated", "deferred")
+            )
+        ),
+        "risk_counts": {s: sum(f.severity == s for f in findings) for s in ["critical", "high", "medium", "low"]},
+        "domain_compliance": [{"domain": d, "average_score": round(sum(v) / len(v), 1)} for d, v in sorted(dom.items())],
+        "compliance_trend": [{"date": d, "average_score": round(sum(v) / len(v), 1), "count": len(v)} for d, v in sorted(trend.items())],
+        "by_business_domain": dict(Counter(a.domain for a in archs)),
+        "agent_statistics": [{"agent": k, **v} for k, v in sorted(agent_stats.items())],
+        "top_gaps": [{"title": t, "count": c} for t, c in Counter(f.title for f in findings).most_common(8)],
+        "recent_evaluations": [S.evaluation(e) for e in sorted(evals, key=lambda e: e.created_date, reverse=True)[:8]],
+    }
+
+
+@router.get("/evaluations/{evaluation_id}/report", tags=["reports"])
+async def report(
+    evaluation_id: str,
+    format: str = Query("json", pattern="^(json|html|pdf|xlsx)$"),
+    db: AsyncSession = Depends(get_db),
+    p: Principal = Depends(require("report:generate")),
+):
+    data = await R.build_report(db, evaluation_id)
+    await audit(db, p.email, "report.generated", "evaluation", evaluation_id, {"format": format})
+    await db.commit()
+    name = f"{data['architecture']['reference']}-{data['evaluation']['reference']}"
+    if format == "html":
+        return HTMLResponse(R.to_html(data))
+    if format == "pdf":
+        return Response(R.to_pdf(data), media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}.pdf"'})
+    if format == "xlsx":
+        return Response(
+            R.to_xlsx(data),
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{name}.xlsx"'},
+        )
+    return Response(R.to_json(data), media_type="application/json")
+
+
+@router.get("/audit-logs", tags=["audit"])
+async def audit_logs(
+    params: PageParams = Depends(page_params),
+    actor: str | None = None,
+    action: str | None = None,
+    entity_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: Principal = Depends(require("audit:read")),
+):
+    stmt = select(AuditLog).order_by(AuditLog.timestamp.desc())
+    if actor:
+        stmt = stmt.where(AuditLog.actor == actor)
+    if action:
+        stmt = stmt.where(AuditLog.action.like(f"{action}%"))
+    if entity_id:
+        stmt = stmt.where(AuditLog.entity_id == entity_id)
+    return await paginate(db, stmt, params, AuditLog, S.audit, set())
+
+
+@router.get("/notifications", tags=["notifications"])
+async def notifications(db: AsyncSession = Depends(get_db), p: Principal = Depends(get_principal)):
+    rows = (
+        (await db.execute(select(Notification).where(Notification.recipient == p.email).order_by(Notification.created_date.desc()).limit(50))).scalars().all()
+    )
+    unread = (await db.execute(select(func.count(Notification.id)).where(Notification.recipient == p.email, Notification.is_read.is_(False)))).scalar_one()
+    return {
+        "unread": unread,
+        "items": [
+            {"id": n.id, "title": n.title, "message": n.message, "link": n.link, "is_read": n.is_read, "created_date": n.created_date.isoformat()} for n in rows
+        ],
+    }
+
+
+@router.post("/notifications/{notification_id}/read", tags=["notifications"])
+async def mark_read(notification_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(get_principal)):
+    n = await db.get(Notification, notification_id)
+    if n is None or n.recipient != p.email:
+        raise NotFoundError("Notification not found")
+    n.is_read = True
+    await db.commit()
+    return {"ok": True}

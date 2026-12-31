@@ -1,0 +1,15 @@
+# Local DEMO stack: mock Azure adapters, SQLite, seeded fictional data.
+services:
+  api:
+    build: ./backend
+    environment:
+      AEA_ENVIRONMENT: local
+      AEA_SEED_DEMO_DATA: "true"
+    volumes: ["aea-data:/app/data"]
+    ports: ["8000:8000"]
+  web:
+    build: ./frontend
+    depends_on: [api]
+    ports: ["8080:8080"]
+volumes:
+  aea-data:

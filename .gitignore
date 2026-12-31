@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+backend/data/
+*.db
+.pytest_cache/
+.ruff_cache/
+.coverage
+node_modules/
+frontend/dist/
+.env
+*.tfstate*
+.terraform/

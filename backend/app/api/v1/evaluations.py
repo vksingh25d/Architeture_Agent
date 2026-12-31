@@ -1,0 +1,143 @@
+import asyncio
+import json
+
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sse_starlette.sse import EventSourceResponse
+
+from app.api import serializers as S
+from app.api.deps import PageParams, page_params, paginate
+from app.core.database import SessionLocal, get_db
+from app.core.errors import ConflictError, NotFoundError
+from app.core.security import Principal, require
+from app.evaluation import graph as graph_checks
+from app.models.entities import AgentExecution, Architecture, Evaluation, EvaluationScore, Finding
+from app.orchestration.queue import get_queue
+from app.schemas.api import EvaluationStart
+from app.schemas.canonical import CanonicalArchitecture
+from app.services import evaluation_service as svc
+from app.services.audit import audit
+
+router = APIRouter(tags=["evaluations"])
+
+
+@router.post("/architectures/{architecture_id}/evaluations", status_code=202)
+async def start_evaluation(
+    architecture_id: str, body: EvaluationStart | None = None, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("evaluation:run"))
+):
+    arch = await db.get(Architecture, architecture_id)
+    if arch is None or arch.is_deleted:
+        raise NotFoundError("Architecture not found")
+    ev = await svc.create_evaluation(db, arch, p.email, body.idempotency_key if body else None)
+    await db.commit()
+    if ev.status == "queued":
+        await get_queue().enqueue(ev.id)
+    return S.evaluation(ev)
+
+
+@router.get("/evaluations")
+async def list_evaluations(
+    params: PageParams = Depends(page_params),
+    status: str | None = None,
+    architecture_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    _: Principal = Depends(require("architecture:read")),
+):
+    stmt = select(Evaluation)
+    if status:
+        stmt = stmt.where(Evaluation.status == status)
+    if architecture_id:
+        stmt = stmt.where(Evaluation.architecture_id == architecture_id)
+    if not params.sort:
+        stmt = stmt.order_by(Evaluation.created_date.desc())
+    return await paginate(db, stmt, params, Evaluation, S.evaluation, {"created_date", "overall_score", "status", "duration_seconds"})
+
+
+@router.get("/evaluations/{evaluation_id}")
+async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    ev = await svc.get_or_404(db, evaluation_id)
+    scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == ev.id))).scalars().all()
+    execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
+    graph_stats = graph_checks.stats(CanonicalArchitecture.model_validate(ev.canonical_model)) if ev.canonical_model else None
+    return {
+        **S.evaluation(ev, include_model=True),
+        "scores": [S.score(s) for s in scores],
+        "agent_executions": [S.execution(x) for x in execs],
+        "graph_stats": graph_stats,
+    }
+
+
+@router.get("/evaluations/{evaluation_id}/status")
+async def evaluation_status(evaluation_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    ev = await svc.get_or_404(db, evaluation_id)
+    execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
+    return {"id": ev.id, "status": ev.status, "stage": ev.stage, "progress": ev.progress, "agents": [S.execution(x) for x in execs]}
+
+
+@router.get("/evaluations/{evaluation_id}/events")
+async def evaluation_events(evaluation_id: str, request: Request, _: Principal = Depends(require("architecture:read"))):
+    """Server-sent events with progress updates until the evaluation reaches a terminal state."""
+
+    async def stream():
+        last = None
+        while not await request.is_disconnected():
+            async with SessionLocal() as db:
+                ev = await db.get(Evaluation, evaluation_id)
+                if ev is None:
+                    yield {"event": "error", "data": json.dumps({"message": "not found"})}
+                    return
+                execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
+                payload = {
+                    "status": ev.status,
+                    "stage": ev.stage,
+                    "progress": ev.progress,
+                    "agents": [{"agent_code": x.agent_code, "status": x.status} for x in execs],
+                }
+            if payload != last:
+                yield {"event": "progress", "data": json.dumps(payload)}
+                last = payload
+            if payload["status"] in svc.TERMINAL:
+                yield {"event": "done", "data": json.dumps(payload)}
+                return
+            await asyncio.sleep(1)
+
+    return EventSourceResponse(stream())
+
+
+@router.post("/evaluations/{evaluation_id}/retry", status_code=202)
+async def retry_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("evaluation:run"))):
+    ev = await svc.get_or_404(db, evaluation_id)
+    if ev.status not in ("failed", "cancelled"):
+        raise ConflictError("Only failed or cancelled evaluations can be retried")
+    ev.status, ev.stage, ev.progress, ev.error_message, ev.attempt = "queued", "queued", 0, None, ev.attempt + 1
+    ev.architecture.status = "evaluating"
+    await audit(db, p.email, "evaluation.retried", "evaluation", ev.id, {"attempt": ev.attempt})
+    await db.commit()
+    await get_queue().enqueue(ev.id)
+    return S.evaluation(ev)
+
+
+@router.post("/evaluations/{evaluation_id}/cancel")
+async def cancel_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("evaluation:run"))):
+    ev = await svc.cancel(db, await svc.get_or_404(db, evaluation_id), p.email)
+    await db.commit()
+    return S.evaluation(ev)
+
+
+@router.get("/evaluations/{a_id}/compare/{b_id}")
+async def compare(a_id: str, b_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    out = {}
+    findings = {}
+    for key, eid in (("a", a_id), ("b", b_id)):
+        ev = await svc.get_or_404(db, eid)
+        scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == eid))).scalars().all()
+        fs = (await db.execute(select(Finding).where(Finding.evaluation_id == eid))).scalars().all()
+        findings[key] = {(f.rule_id or f.title): f for f in fs}
+        out[key] = {**S.evaluation(ev), "scores": [S.score(s) for s in scores], "component_count": len((ev.canonical_model or {}).get("components", []))}
+    gaps = lambda fs: {k for k, f in fs.items() if f.evaluation_status in ("non_compliant", "partially_compliant")}  # noqa: E731
+    out["resolved"] = sorted(gaps(findings["a"]) - gaps(findings["b"]))
+    out["new_gaps"] = sorted(gaps(findings["b"]) - gaps(findings["a"]))
+    out["persisting"] = sorted(gaps(findings["a"]) & gaps(findings["b"]))
+    out["score_delta"] = round((out["b"]["overall_score"] or 0) - (out["a"]["overall_score"] or 0), 1)
+    return out

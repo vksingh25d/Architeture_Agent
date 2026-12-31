@@ -1,0 +1,58 @@
+import { Box, Button, Card, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, Table, TableBody, TableCell, TableHead, TableRow, TextField } from '@mui/material';
+import { useState } from 'react';
+import { errorMessage } from '../api/client';
+import { useApiMutation, useWaivers } from '../api/hooks';
+import type { Waiver } from '../api/types';
+import { ErrorAlert, Loading, PageHeader, StatusChip } from '../components/common';
+import { useAuth } from '../store/auth';
+
+export default function WaiversPage() {
+  const [status, setStatus] = useState('');
+  const { data, isLoading, error } = useWaivers(status || undefined);
+  const can = useAuth((s) => s.can);
+  const [active, setActive] = useState<{ w: Waiver; decision: 'approved' | 'rejected' } | null>(null);
+  const [comment, setComment] = useState('');
+  const decide = useApiMutation<{ id: string; decision: string; comment: string }>('post', (b) => `/waivers/${b.id}/decision`, [['waivers']], ({ decision, comment }) => ({ decision, comment }));
+  return (
+    <Box>
+      <PageHeader title="Waivers and exceptions" subtitle="Time-bound acceptance of a known gap, with an owner and compensating controls"
+        actions={<TextField select size="small" label="Status" value={status} onChange={(e) => setStatus(e.target.value)} sx={{ minWidth: 160 }}>
+          <MenuItem value="">All</MenuItem>{['requested', 'approved', 'rejected', 'expired'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+        </TextField>} />
+      {isLoading && <Loading />}
+      <ErrorAlert error={error} />
+      <Card>
+        <Table aria-label="Waivers">
+          <TableHead><TableRow><TableCell>Reason</TableCell><TableCell>Owner</TableCell><TableCell>Expires</TableCell><TableCell>Compensating controls</TableCell><TableCell>Requested by</TableCell><TableCell>Status</TableCell><TableCell /></TableRow></TableHead>
+          <TableBody>
+            {data?.items.map((w) => (
+              <TableRow key={w.id}>
+                <TableCell>{w.reason}</TableCell><TableCell>{w.owner}</TableCell><TableCell>{w.expiry_date}</TableCell><TableCell>{w.compensating_controls ?? '–'}</TableCell>
+                <TableCell>{w.requested_by}</TableCell><TableCell><StatusChip status={w.status} /></TableCell>
+                <TableCell>
+                  {w.status === 'requested' && can('waiver:approve') && (
+                    <>
+                      <Button size="small" onClick={() => setActive({ w, decision: 'approved' })}>Approve</Button>
+                      <Button size="small" color="error" onClick={() => setActive({ w, decision: 'rejected' })}>Reject</Button>
+                    </>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </Card>
+      <Dialog open={!!active} onClose={() => setActive(null)} fullWidth>
+        <DialogTitle>{active?.decision === 'approved' ? 'Approve waiver' : 'Reject waiver'}</DialogTitle>
+        <DialogContent>
+          {decide.error ? <ErrorAlert error={errorMessage(decide.error)} /> : null}
+          <TextField autoFocus fullWidth multiline minRows={3} label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} sx={{ mt: 1 }} />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setActive(null)}>Cancel</Button>
+          <Button variant="contained" disabled={comment.length < 3} onClick={() => active && decide.mutate({ id: active.w.id, decision: active.decision, comment }, { onSuccess: () => { setActive(null); setComment(''); } })}>Confirm</Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  );
+}

@@ -1,0 +1,10 @@
+# Optional Azure SDKs: installed in the production image; the app falls back to labelled mock adapters without them.
+azure-identity==1.19.0
+azure-storage-blob==12.24.0
+azure-servicebus==7.13.0
+azure-search-documents==11.5.2
+azure-ai-documentintelligence==1.0.0
+azure-keyvault-secrets==4.9.0
+openai==1.58.1
+aioodbc==0.5.0
+azure-monitor-opentelemetry==1.6.4

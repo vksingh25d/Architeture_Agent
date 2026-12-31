@@ -1,0 +1,35 @@
+name: Deploy
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { type: choice, options: [dev, test, prod], required: true }
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform apply
+        working-directory: infra/terraform/environments/${{ inputs.environment }}
+        run: terraform init && terraform apply -auto-approve
+      - name: Build and push images
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          docker build --build-arg INSTALL_AZURE=true -t "${{ vars.ACR_NAME }}.azurecr.io/aea-api:${{ github.sha }}" backend
+          docker build -t "${{ vars.ACR_NAME }}.azurecr.io/aea-web:${{ github.sha }}" frontend
+          docker push "${{ vars.ACR_NAME }}.azurecr.io/aea-api:${{ github.sha }}"
+          docker push "${{ vars.ACR_NAME }}.azurecr.io/aea-web:${{ github.sha }}"
+      - name: Roll out
+        run: |
+          az containerapp update -g "${{ vars.RESOURCE_GROUP }}" -n "aea-api-${{ inputs.environment }}" --image "${{ vars.ACR_NAME }}.azurecr.io/aea-api:${{ github.sha }}"
+          az containerapp update -g "${{ vars.RESOURCE_GROUP }}" -n "aea-worker-${{ inputs.environment }}" --image "${{ vars.ACR_NAME }}.azurecr.io/aea-api:${{ github.sha }}"
+          az containerapp update -g "${{ vars.RESOURCE_GROUP }}" -n "aea-web-${{ inputs.environment }}" --image "${{ vars.ACR_NAME }}.azurecr.io/aea-web:${{ github.sha }}"
