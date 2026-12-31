@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
-from app.core.versioning import effective_template_version
+from app.core.versioning import current_standard_version, effective_template_version
 from app.document_processing.extractor import extract_raw, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
@@ -29,6 +29,7 @@ from app.models.entities import (
     EvidenceReference,
     Finding,
     Recommendation,
+    Standard,
     TemplateVersion,
 )
 from app.orchestration.workflow import run_evaluation
@@ -38,6 +39,10 @@ from app.services.audit import audit, notify
 
 logger = get_logger(__name__)
 TERMINAL = {"completed", "failed", "cancelled"}
+
+
+class EvaluationCancelled(Exception):
+    pass
 
 
 def new_reference(prefix: str) -> str:
@@ -195,10 +200,16 @@ async def process_evaluation(evaluation_id: str) -> None:
                     if agent_update:
                         await _record_agent(db, ev.id, agent_update)
                     await db.commit()
+                    await db.refresh(ev, attribute_names=["status"])
+                    if ev.status == "cancelled":
+                        raise EvaluationCancelled
 
             tmpl_v = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
             scope = list(dict.fromkeys([*(arch.applicable_standards or []), *(tmpl_v.applicable_standards if tmpl_v else [])]))
             state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress)
+            await db.refresh(ev, attribute_names=["status"])
+            if ev.status == "cancelled":
+                raise EvaluationCancelled
             await _persist_results(db, ev, state)
             ev.status, ev.stage, ev.progress, ev.completed_at = "completed", "completed", 100, utcnow()
             ev.duration_seconds = round((ev.completed_at - _aware(ev.started_at)).total_seconds(), 2)
@@ -214,6 +225,9 @@ async def process_evaluation(evaluation_id: str) -> None:
             )
             await db.commit()
             log_event(logger, "evaluation_completed", evaluation_id=ev.id, score=ev.overall_score, duration_s=ev.duration_seconds)
+        except EvaluationCancelled:
+            await db.rollback()
+            log_event(logger, "evaluation_cancelled", evaluation_id=evaluation_id)
         except Exception as exc:  # noqa: BLE001
             await db.rollback()
             ev = await db.get(Evaluation, evaluation_id)
@@ -258,6 +272,34 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
             "evidence_coverage": result.evidence_coverage,
             "findings": len(result.findings),
         }
+
+
+async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
+    """Exact template and standard versions this evaluation applied, for traceability."""
+    tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+    tmpl = await db.get(ArchitectureTemplate, tv.template_id) if tv else None
+    in_scope = list(state["plan"].standards_in_scope)
+    stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(in_scope)))).scalars()}
+    rows = []
+    for sid in in_scope:
+        s = stds.get(sid)
+        cur = current_standard_version(s.versions) if s else None
+        rows.append(
+            {
+                "standard_id": sid,
+                "name": s.name if s else None,
+                "domain": s.domain if s else None,
+                "version": cur.version if cur else None,
+                "effective_date": cur.effective_date.isoformat() if cur else None,
+                "status": "applied" if cur else ("no approved effective version" if s else "standard not found"),
+            }
+        )
+    return {
+        "evaluated_on": date.today().isoformat(),
+        "template": {"code": tmpl.code, "name": tmpl.name, "version": tv.version, "effective_from": tv.effective_from.isoformat()} if tv and tmpl else None,
+        "template_status": "applied" if tv else "not assessed: no template version effective for this architecture type",
+        "standards": rows,
+    }
 
 
 async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> None:
@@ -310,7 +352,13 @@ async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> Non
         )
     ev.overall_score, ev.outcome, ev.auto_approval_blocked = card.overall, card.outcome, card.auto_approval_blocked
     ev.supervisor_plan = state["plan"].model_dump()
+    consolidator = (
+        (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id, AgentExecution.agent_code == "consolidator"))).scalars().first()
+    )
+    if consolidator is not None:
+        consolidator.input_tokens, consolidator.output_tokens = state["tokens"]["input"], state["tokens"]["output"]
     ev.scoring_explanation = {
+        "manifest": await _manifest(db, ev, state),
         "lines": card.explanation,
         "risk_counts": card.risk_counts,
         "blocking_findings": card.blocking_findings,
