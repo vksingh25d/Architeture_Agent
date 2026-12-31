@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api import serializers as S
 from app.api.deps import PageParams, page_params, paginate
 from app.core.database import get_db
-from app.core.errors import ConflictError, ForbiddenError, NotFoundError
+from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
 from app.models.entities import Approval, Evaluation, EvidenceReference, Finding, Recommendation, Waiver
 from app.schemas.api import ApprovalDecision, FindingReview, WaiverCreate, WaiverDecision
@@ -56,12 +56,18 @@ async def review_finding(finding_id: str, body: FindingReview, db: AsyncSession 
     f = await db.get(Finding, finding_id)
     if f is None:
         raise NotFoundError("Finding not found")
-    before = {"severity": f.severity, "evaluation_status": f.evaluation_status}
+    fields = ("severity", "evaluation_status", "assigned_owner", "remediation_status")
+    before = {k: getattr(f, k) for k in fields}
+    changes = {k: getattr(body, k) for k in fields if getattr(body, k) is not None and getattr(body, k) != getattr(f, k)}
+    if body.decision == "modified" and not changes:
+        raise ValidationFailed("A 'modified' review must change the severity, status, owner or remediation")
+    blocker = f.is_mandatory and f.severity == "critical" and f.evaluation_status == "non_compliant"
+    if blocker and changes.get("remediation_status") in ("resolved", "waived", "n/a") and body.decision != "modified":
+        raise ValidationFailed("Resolve a mandatory critical violation through a 'modified' review with evidence, or request a waiver")
     f.review_decision, f.architect_comment, f.modified_by = body.decision, body.comment, p.email
-    for field in ("severity", "evaluation_status", "assigned_owner", "remediation_status"):
-        if getattr(body, field) is not None:
-            setattr(f, field, getattr(body, field))
-    if body.decision == "rejected":
+    for k, v in changes.items():
+        setattr(f, k, v)
+    if body.decision == "rejected" and not blocker:
         f.remediation_status = "n/a"
     await audit(
         db,
@@ -69,7 +75,14 @@ async def review_finding(finding_id: str, body: FindingReview, db: AsyncSession 
         "finding.reviewed",
         "finding",
         f.id,
-        {"decision": body.decision, "before": before, "after": {"severity": f.severity, "evaluation_status": f.evaluation_status}, "comment": body.comment},
+        {
+            "finding": f.finding_ref,
+            "title": f.title,
+            "decision": body.decision,
+            "before": before,
+            "after": {k: getattr(f, k) for k in fields},
+            "comment": body.comment,
+        },
     )
     await db.commit()
     return S.finding(f)
@@ -82,6 +95,29 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         raise ConflictError("Only completed evaluations can be decided")
     if p.email.startswith("agent:") or p.email == ev.created_by:
         raise ForbiddenError("The submitter or an agent cannot approve its own evaluation")
+    latest = (
+        (
+            await db.execute(
+                select(Evaluation)
+                .where(Evaluation.architecture_id == ev.architecture_id, Evaluation.status == "completed")
+                .order_by(Evaluation.completed_at.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if latest is not None and latest.id != ev.id:
+        raise ConflictError(
+            f"Evaluation {ev.reference} is superseded by {latest.reference}; decide the latest evaluation",
+            details={"latest_evaluation_id": latest.id},
+        )
+    prior = (await db.execute(select(Approval).where(Approval.evaluation_id == ev.id).order_by(Approval.created_date.desc()))).scalars().first()
+    if prior is not None and prior.decision not in ("deferred", "escalated"):
+        raise ConflictError(
+            f"Evaluation {ev.reference} already has a final decision ({prior.decision.replace('_', ' ')}); re-evaluate the architecture to reconsider"
+        )
+    if body.conditions and body.decision != "approved_with_conditions":
+        raise ValidationFailed("Conditions can only be recorded on a conditional approval")
     if body.decision in ("approved", "approved_with_conditions") and ev.auto_approval_blocked:
         open_blockers = (
             (
@@ -91,7 +127,7 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
                         Finding.is_mandatory.is_(True),
                         Finding.severity == "critical",
                         Finding.evaluation_status == "non_compliant",
-                        Finding.remediation_status.notin_(["waived", "resolved", "n/a"]),
+                        Finding.remediation_status.notin_(["waived", "resolved"]),
                     )
                 )
             )
@@ -125,7 +161,14 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         "escalated": "escalated",
         "deferred": "deferred",
     }[body.decision]
-    await audit(db, p.email, f"approval.{body.decision}", "evaluation", ev.id, {"comments": body.comments, "conditions": body.conditions})
+    await audit(
+        db,
+        p.email,
+        f"approval.{body.decision}",
+        "evaluation",
+        ev.id,
+        {"architecture": ev.architecture.name, "evaluation": ev.reference, "comments": body.comments, "conditions": body.conditions},
+    )
     await notify(
         db,
         ev.architecture.solution_architect or ev.created_by,
@@ -158,6 +201,9 @@ async def request_waiver(body: WaiverCreate, db: AsyncSession = Depends(get_db),
         raise NotFoundError("Finding not found")
     if f.evaluation_status not in ("non_compliant", "partially_compliant"):
         raise ConflictError("Waivers can only be requested for non-compliant findings")
+    existing = (await db.execute(select(Waiver).where(Waiver.finding_id == f.id, Waiver.status.in_(["requested", "approved"])))).scalars().first()
+    if existing is not None:
+        raise ConflictError(f"Finding {f.finding_ref} already has a {existing.status} waiver", details={"waiver_id": existing.id})
     w = Waiver(
         finding_id=f.id,
         evaluation_id=f.evaluation_id,
@@ -170,7 +216,7 @@ async def request_waiver(body: WaiverCreate, db: AsyncSession = Depends(get_db),
     )
     db.add(w)
     await db.flush()
-    await audit(db, p.email, "waiver.requested", "waiver", w.id, {"finding": f.finding_ref, "expiry": body.expiry_date.isoformat()})
+    await audit(db, p.email, "waiver.requested", "waiver", w.id, {"finding": f.finding_ref, "title": f.title, "expiry": body.expiry_date.isoformat()})
     await db.commit()
     return S.waiver(w)
 
@@ -197,10 +243,17 @@ async def decide_waiver(waiver_id: str, body: WaiverDecision, db: AsyncSession =
         raise ConflictError(f"Waiver already {w.status}")
     if w.created_by == p.email:
         raise ForbiddenError("A requester cannot approve their own waiver")
-    w.status, w.approved_by, w.modified_by = body.decision, p.email, p.email
+    w.status, w.approved_by, w.modified_by, w.decision_comment = body.decision, p.email, p.email, body.comment
+    f = await db.get(Finding, w.finding_id)
     if body.decision == "approved":
-        f = await db.get(Finding, w.finding_id)
         f.remediation_status = "waived"
-    await audit(db, p.email, f"waiver.{body.decision}", "waiver", w.id, {"comment": body.comment})
+    await audit(db, p.email, f"waiver.{body.decision}", "waiver", w.id, {"finding": f.finding_ref, "title": f.title, "comment": body.comment})
+    await notify(
+        db,
+        w.created_by,
+        f"Waiver {body.decision} for {f.finding_ref}",
+        f"{f.title}: {body.comment}",
+        f"/evaluations/{w.evaluation_id}",
+    )
     await db.commit()
     return S.waiver(w)

@@ -186,6 +186,12 @@ def waiver(w: Waiver) -> dict:
     return {
         "id": w.id,
         "finding_id": w.finding_id,
+        "finding_ref": w.finding.finding_ref if w.finding else None,
+        "finding_title": w.finding.title if w.finding else None,
+        "finding_severity": w.finding.severity if w.finding else None,
+        "standard_id": w.finding.standard_id if w.finding else None,
+        "decision_comment": w.decision_comment,
+        "created_by": w.created_by,
         "evaluation_id": w.evaluation_id,
         "reason": w.reason,
         "owner": w.owner,

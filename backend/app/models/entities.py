@@ -361,6 +361,8 @@ class Waiver(AuditMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="requested", index=True)
     approved_by: Mapped[str | None] = mapped_column(String(200), nullable=True)
     compensating_controls: Mapped[str] = mapped_column(Text, default="")
+    decision_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    finding: Mapped["Finding"] = relationship(lazy="selectin")
 
 
 class AuditLog(Base):
