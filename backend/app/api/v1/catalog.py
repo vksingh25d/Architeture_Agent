@@ -1,10 +1,11 @@
 """Templates, standards (with knowledge-base ingestion), rules and agent configuration."""
 
-import html
 import re
 from datetime import date, timedelta
+from html.parser import HTMLParser
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from markdown_it import MarkdownIt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -89,13 +90,31 @@ async def add_template_version(
     return S.template(t)
 
 
-_ACTIVE_TAGS = re.compile(
-    r"<\s*(script|iframe|frame|frameset|object|embed|applet|base|form)\b|<[a-z][^>]*[\s/\"']on[a-z]+\s*=|<\s*meta[^>]*http-equiv\s*=\s*[\"']?\s*refresh",
-    re.IGNORECASE,
-)
-_URL_ATTR = re.compile(r"(?:^|[\s/\"'])(?:href|src|action|formaction|xlink:href|data|poster|background)\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", re.IGNORECASE)
-_MD_LINK = re.compile(r"\]\(\s*<?([^)>\s]+)|^\s*\[[^\]]+\]:\s*<?(\S+)|<([a-z][a-z0-9+.-]*:[^>\s]+)>", re.IGNORECASE | re.MULTILINE)
-_SAFE_DATA = re.compile(r"data:image/(png|jpe?g|gif|webp|bmp)[;,]")
+_ACTIVE_ELEMENTS = {"script", "iframe", "frame", "frameset", "object", "embed", "applet", "base", "form", "portal"}
+_URL_ATTRS = {"href", "src", "action", "formaction", "xlink:href", "data", "poster", "background", "codebase", "srcset", "ping"}
+_ANIMATION = {"animate", "set", "animatemotion", "animatetransform"}
+_RASTER = ("data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp", "data:image/bmp", "data:image/avif")
+_MD = MarkdownIt("commonmark", {"html": True})
+_MD.validateLink = lambda url: True  # keep every link so the HTML check judges it
+
+
+class _ActiveContent(HTMLParser):
+    """Tokenizes like a browser: real start tags with entity-decoded attribute values; text, comments and escaped markup are ignored."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        a = {k.lower(): v or "" for k, v in attrs}
+        image = tag in ("img", "image")
+        self.found = self.found or (
+            tag in _ACTIVE_ELEMENTS
+            or any(k.startswith("on") for k in a)
+            or (tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh")
+            or any(_unsafe_url(u, image) for k in _URL_ATTRS & a.keys() for u in (a[k].split(",") if k == "srcset" else [a[k]]))
+            or (tag in _ANIMATION and any(_unsafe_url(u) for k in ("to", "from", "by", "values") for u in a.get(k, "").split(";")))
+        )
 
 
 def _decode(data: bytes) -> str:
@@ -108,24 +127,21 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8-sig", "ignore")
 
 
-def _unsafe_url(value: str) -> bool:
-    v = re.sub(r"[\s\x00-\x1f]+", "", html.unescape(html.unescape(value.strip("\"'")))).lower()
-    return v.startswith(("javascript:", "vbscript:")) or (v.startswith("data:") and not _SAFE_DATA.match(v))
+def _unsafe_url(value: str, image: bool = False) -> bool:
+    """javascript:/vbscript: targets and data: documents run code; an <img> may still show any data: image, since images cannot run scripts."""
+    v = re.sub(r"[\x00-\x20]+", "", value).lower()
+    if v.startswith(("javascript:", "vbscript:")):
+        return True
+    return v.startswith("data:") and not v.startswith("data:image/" if image else _RASTER)
 
 
 def _active_content(data: bytes, markdown: bool = False) -> bool:
-    """Real tags only: scripts, frames, forms, handlers, meta refresh, and javascript:/vbscript:/data: link targets.
-    Escaped text such as &lt;script&gt;, code spans and prose like "JavaScript: ES2022" are not active content."""
-    text = _decode(data)
-    if markdown:
-        text = re.sub(r"(?ms)^ {0,3}(`{3,}|~{3,}).*?^ {0,3}\1", "", text)
-        text = re.sub(r"(`+)[^`]*?\1", "", text)
-    if _ACTIVE_TAGS.search(text):
-        return True
-    for tag in re.findall(r"<[a-z][^>]*>", text, re.IGNORECASE):
-        if any(_unsafe_url(v) for v in _URL_ATTR.findall(tag)):
-            return True
-    return markdown and any(_unsafe_url(next(g for g in m if g)) for m in _MD_LINK.findall(text))
+    """Judges a file the way it would be displayed: Markdown is rendered by markdown-it with raw HTML kept, then the HTML is tokenized
+    and only real tags and attribute values count, never code blocks, escaped text or prose."""
+    p = _ActiveContent()
+    p.feed(_MD.render(_decode(data)) if markdown else _decode(data))
+    p.close()
+    return p.found
 
 
 @router.get("/standards")

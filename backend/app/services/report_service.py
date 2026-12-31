@@ -435,7 +435,12 @@ def to_pdf(report: dict) -> bytes:
         mt = Table(
             [["Standard", "Version", "Effective", "Status"]]
             + [
-                [st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", Paragraph(escape(_label(st["status"])), styles["Normal"])]
+                [
+                    st["standard_id"],
+                    st.get("version") or "–",
+                    st.get("effective_date") or "–",
+                    Paragraph(escape(_label(st["status"])), styles["Normal"].clone("manifest_status", fontSize=8, leading=10)),
+                ]
                 for st in m["standards"]
             ],
             colWidths=[200, 80, 100, 135],
