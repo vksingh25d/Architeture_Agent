@@ -63,7 +63,8 @@ async def get_finding(finding_id: str, db: AsyncSession = Depends(get_db), _: Pr
     return {**S.finding(f, recs, ev), "waivers": [S.waiver(w) for w in waivers]}
 
 
-async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
+async def lock_reason(db: AsyncSession, evaluation_id: str) -> tuple[str, dict] | None:
+    """Why an evaluation's findings and waivers can no longer change, or None while it is open for review."""
     ev = await db.get(Evaluation, evaluation_id)
     final = (
         (await db.execute(select(Approval).where(Approval.evaluation_id == evaluation_id, Approval.decision.notin_(["deferred", "escalated"]))))
@@ -71,7 +72,7 @@ async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
         .first()
     )
     if final is not None:
-        raise ConflictError(f"Evaluation {ev.reference} has a final ARB decision ({final.decision.replace('_', ' ')}); its findings and waivers are locked")
+        return f"Evaluation {ev.reference} has a final ARB decision ({final.decision.replace('_', ' ')}); its findings and waivers are locked", {}
     latest = (
         (
             await db.execute(
@@ -84,9 +85,14 @@ async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
         .first()
     )
     if latest is not None and latest.id != ev.id:
-        raise ConflictError(
-            f"Evaluation {ev.reference} is superseded by {latest.reference}; review the latest run", details={"latest_evaluation_id": latest.id}
-        )
+        return f"Evaluation {ev.reference} is superseded by {latest.reference}; review the latest run", {"latest_evaluation_id": latest.id}
+    return None
+
+
+async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
+    if lock := await lock_reason(db, evaluation_id):
+        msg, details = lock
+        raise ConflictError(msg, details=details) if details else ConflictError(msg)
 
 
 async def _with_context(db: AsyncSession, page: dict) -> dict:
@@ -322,7 +328,11 @@ async def list_waivers(
     stmt = select(Waiver).order_by(Waiver.created_date.desc())
     if status:
         stmt = stmt.where(Waiver.status == status)
-    return await _with_context(db, await paginate(db, stmt, params, Waiver, S.waiver, set()))
+    page = await _with_context(db, await paginate(db, stmt, params, Waiver, S.waiver, set()))
+    for item in page["items"]:
+        lock = await lock_reason(db, item["evaluation_id"]) if item.get("status") == "requested" and item.get("evaluation_id") else None
+        item["locked_reason"] = lock[0] if lock else None
+    return page
 
 
 @router.post("/waivers/{waiver_id}/decision")

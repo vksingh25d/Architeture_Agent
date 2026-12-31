@@ -205,3 +205,20 @@ async def test_arb_queue_and_run_report_reflect_current_blockers(client):
             and f["remediation_status"] not in ("waived", "resolved")
         ]
         assert e["auto_approval_blocked"] == bool(open_blockers)
+
+
+async def test_risk_drilldown_matches_dashboard_risks(client):
+    h = await login(client, "ea.lead@demo.local")
+    risks = (await client.get("/api/v1/dashboard", headers=h)).json()["risk_counts"]
+    crit = (await client.get("/api/v1/evaluations", headers=h, params={"risk": "critical", "page_size": 100})).json()["items"]
+    assert bool(crit) == bool(risks["critical"])
+    for e in crit:
+        findings = (await client.get(f"/api/v1/evaluations/{e['id']}/findings", headers=h, params={"page_size": 200})).json()["items"]
+        assert any(
+            f["severity"] == "critical"
+            and f["evaluation_status"] in ("non_compliant", "partially_compliant")
+            and f["remediation_status"] not in ("waived", "resolved")
+            for f in findings
+        )
+        assert "locked_reason" in (await client.get(f"/api/v1/evaluations/{e['id']}", headers=h)).json()
+    assert (await client.get("/api/v1/evaluations", headers=h, params={"risk": "severe"})).status_code == 422

@@ -33,14 +33,14 @@ export default function DashboardPage() {
         } />
       <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1, mb: 2 }}>
         {['under_evaluation', 'approved', 'approved_with_conditions', 'rejected'].map((k) => (
-          <Chip key={k} clickable label={`${humanize(k)}: ${t[k] ?? 0}`} onClick={() => nav(`/architectures?status=${k === 'under_evaluation' ? 'evaluating' : k}`)} />
+          <Chip key={k} clickable label={`${humanize(k)}: ${t[k] ?? 0}`} onClick={() => nav(`/architectures?status=${k === 'under_evaluation' ? 'evaluating' : k}${domain ? `&business_domain=${encodeURIComponent(domain)}` : ''}`)} />
         ))}
       </Stack>
       <Grid container spacing={2.5}>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Architectures" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/architectures')} onKeyDown={(e) => e.key === 'Enter' && nav('/architectures')}><StatCard title="Architectures" value={t.architectures} icon={<AccountTree />} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Evaluations" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations')}><StatCard title="Evaluations" value={t.evaluations} icon={<Assessment />} color="#06b6d4" hint={`${t.in_progress} in progress · ${t.failed} failed`} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. compliance" value={t.average_score ?? '–'} icon={<Speed />} color="#22c55e" /></Grid>
-        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations?outcome=non_compliant')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations?outcome=non_compliant')}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
+        <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Critical risks" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/evaluations?risk=critical')} onKeyDown={(e) => e.key === 'Enter' && nav('/evaluations?risk=critical')}><StatCard title="Critical risks" value={data.risk_counts.critical ?? 0} icon={<Warning />} color={severityColor.critical} /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><Box role="link" tabIndex={0} aria-label="Open Pending ARB" sx={{ cursor: 'pointer', height: '100%' }} onClick={() => nav('/reviews')} onKeyDown={(e) => e.key === 'Enter' && nav('/reviews')}><StatCard title="Pending ARB" value={t.pending_arb_reviews} icon={<Gavel />} color="#f59e0b" /></Box></Grid>
         <Grid size={{ xs: 12, sm: 6, lg: 2 }}><StatCard title="Avg. eval time" value={t.average_evaluation_seconds != null ? `${t.average_evaluation_seconds}s` : '–'} icon={<Timer />} color="#8b5cf6" /></Grid>
 
@@ -59,7 +59,7 @@ export default function DashboardPage() {
           <Section title="Open risks by severity">
             <ResponsiveContainer width="100%" height={260}>
               <PieChart>
-                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label cursor="pointer" onClick={() => nav('/evaluations')}>
+                <Pie data={risk} dataKey="value" nameKey="name" innerRadius={55} outerRadius={95} paddingAngle={3} label cursor="pointer" onClick={(d: unknown) => nav(`/evaluations?risk=${String((d as { name?: string }).name ?? '').toLowerCase()}`)}>
                   {risk.map((r) => <Cell key={r.name} fill={severityColor[r.name]} />)}
                 </Pie>
                 <Tooltip /><Legend />
@@ -82,7 +82,7 @@ export default function DashboardPage() {
             <ResponsiveContainer width="100%" height={300}>
               <BarChart data={status} layout="vertical" margin={{ left: 40 }}>
                 <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" allowDecimals={false} /><YAxis type="category" dataKey="name" width={140} /><Tooltip />
-                <Bar dataKey="value" name="Architectures" cursor="pointer" onClick={(d: unknown) => nav(`/architectures?status=${String((d as { payload?: { key?: string } }).payload?.key ?? '')}`)}>{status.map((s, i) => <Cell key={s.name} fill={PIE[i % PIE.length]} />)}</Bar>
+                <Bar dataKey="value" name="Architectures" cursor="pointer" onClick={(d: unknown) => nav(`/architectures?status=${String((d as { payload?: { key?: string } }).payload?.key ?? '')}${domain ? `&business_domain=${encodeURIComponent(domain)}` : ''}`)}>{status.map((s, i) => <Cell key={s.name} fill={PIE[i % PIE.length]} />)}</Bar>
               </BarChart>
             </ResponsiveContainer>
           </Section>

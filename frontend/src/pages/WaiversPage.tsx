@@ -32,7 +32,8 @@ export default function WaiversPage() {
                 <TableCell>{w.reason}</TableCell><TableCell>{w.owner}</TableCell><TableCell>{w.expiry_date}</TableCell><TableCell>{w.compensating_controls ?? '–'}</TableCell>
                 <TableCell>{w.requested_by}</TableCell><TableCell><StatusChip status={w.status} />{w.decision_comment && <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>{w.decision_comment}</Typography>}</TableCell>
                 <TableCell>
-                  {w.status === 'requested' && can('waiver:approve') && (
+                  {w.status === 'requested' && can('waiver:approve') && w.locked_reason && <Typography variant="caption" color="text.secondary">Locked: {w.locked_reason}</Typography>}
+                  {w.status === 'requested' && can('waiver:approve') && !w.locked_reason && (
                     <>
                       <Button size="small" onClick={() => open(w, 'approved')}>Approve</Button>
                       <Button size="small" color="error" onClick={() => open(w, 'rejected')}>Reject</Button>

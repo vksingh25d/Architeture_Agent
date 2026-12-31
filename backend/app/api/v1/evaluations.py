@@ -46,6 +46,7 @@ async def list_evaluations(
     gap: str | None = Query(None, max_length=300),
     gap_domain: str | None = Query(None, max_length=60),
     month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    risk: str | None = Query(None, pattern="^(critical|high|medium|low)$"),
     db: AsyncSession = Depends(get_db),
     _: Principal = Depends(require("architecture:read")),
 ):
@@ -61,6 +62,22 @@ async def list_evaluations(
         if gap_domain:
             open_gaps = open_gaps.where(Finding.domain == gap_domain)
         stmt = stmt.where(Evaluation.id.in_(open_gaps))
+    if risk:
+        done = (
+            await db.execute(
+                select(Evaluation.id, Evaluation.architecture_id, Evaluation.completed_at)
+                .join(Architecture, Architecture.id == Evaluation.architecture_id)
+                .where(Evaluation.status == "completed", Architecture.is_deleted.is_(False))
+            )
+        ).all()
+        latest = {r.architecture_id: r.id for r in sorted(done, key=lambda r: str(r.completed_at or ""))}
+        open_risks = select(Finding.evaluation_id).where(
+            Finding.evaluation_id.in_(list(latest.values())),
+            Finding.severity == risk,
+            Finding.evaluation_status.in_(("non_compliant", "partially_compliant")),
+            Finding.remediation_status.notin_(("waived", "resolved")),
+        )
+        stmt = stmt.where(Evaluation.id.in_(open_risks))
     if month:
         y, m = (int(x) for x in month.split("-"))
         start = datetime(y, m, 1, tzinfo=UTC)
@@ -74,6 +91,8 @@ async def list_evaluations(
 
 @router.get("/evaluations/{evaluation_id}")
 async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    from app.api.v1.governance import lock_reason
+
     ev = await svc.get_or_404(db, evaluation_id)
     scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == ev.id))).scalars().all()
     execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
@@ -115,6 +134,7 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
         "graph_stats": graph_stats,
         "approvals": [S.approval(x) for x in approvals],
         "open_blocking_findings": [f.finding_ref for f in blockers],
+        "locked_reason": (lock[0] if (lock := await lock_reason(db, ev.id)) else None),
         "superseded_by": latest.reference if superseded else None,
         "superseded_by_id": latest.id if superseded else None,
         "architecture_created_by": ev.architecture.created_by,

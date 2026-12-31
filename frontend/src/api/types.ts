@@ -22,6 +22,7 @@ export interface ScoringExplanation {
 }
 export interface Approval { architecture_name?: string | null; evaluation_reference?: string | null; id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_at?: string }
 export interface Evaluation {
+  locked_reason?: string | null;
   id: string; reference: string; architecture_id: string; architecture_name: string; architecture_type: string; status: string;
   stage: string; progress: number; attempt: number; started_at: string | null; completed_at: string | null; duration_seconds: number | null;
   overall_score: number | null; outcome: string | null; auto_approval_blocked: boolean; scoring_explanation: ScoringExplanation | null;
@@ -48,7 +49,7 @@ export interface Finding {
   created_by: string; modified_by: string; modified_date: string; recommendations?: Recommendation[]; evidence?: Evidence[]; waivers?: Waiver[];
 }
 export interface Approval { id: string; evaluation_id: string; architecture_id: string; decision: string; comments: string; conditions: string[]; decided_by: string; decided_by_role: string; created_date: string }
-export interface Waiver { finding_ref?: string | null; finding_title?: string | null; architecture_name?: string | null; evaluation_reference?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
+export interface Waiver { locked_reason?: string | null; finding_ref?: string | null; finding_title?: string | null; architecture_name?: string | null; evaluation_reference?: string | null; finding_severity?: string | null; decision_comment?: string | null; id: string; finding_id: string; evaluation_id: string; reason: string; owner: string; expiry_date: string; status: string; approved_by: string | null; compensating_controls: string | null; requested_by: string; created_date: string }
 export interface TemplateVersion {
   id: string; version: string; effective_from: string; effective_to: string | null; mandatory_sections: string[]; mandatory_views: unknown[];
   required_metadata: string[]; required_components: unknown[]; expected_relationships: unknown[]; applicable_standards: string[]; state?: 'current' | 'effective' | 'scheduled' | 'expired';

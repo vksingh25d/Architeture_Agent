@@ -190,12 +190,12 @@ function Findings({ ev }: { ev: Evaluation }) {
         </TableBody>
       </Table>
       <TablePagination component="div" count={data?.total ?? 0} page={page} rowsPerPage={25} rowsPerPageOptions={[25]} onPageChange={(_, p) => setPage(p)} />
-      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} onClose={() => setSelected(undefined)} />
+      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} locked={ev.locked_reason} onClose={() => setSelected(undefined)} />
     </Box>
   );
 }
 
-function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation['canonical_model']; onClose: () => void }) {
+function FindingDrawer({ id, model, locked, onClose }: { id?: string; model?: Evaluation['canonical_model']; locked?: string | null; onClose: () => void }) {
   const { data: f } = useFinding(id);
   const can = useAuth((s) => s.can);
   const [comment, setComment] = useState('');
@@ -223,7 +223,8 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
           {f.waivers?.map((w) => <Alert key={w.id} severity="info" sx={{ mb: 1 }}>Waiver {w.status}: {w.reason} (expires {w.expiry_date})</Alert>)}
           <Divider sx={{ my: 2 }} />
           {f.review_decision && <Alert severity="success" sx={{ mb: 2 }}>Reviewed: {f.review_decision}. {f.architect_comment}</Alert>}
-          {can('finding:review') && (
+          {locked && <Alert severity="info" sx={{ mb: 2 }}>Read only: {locked}.</Alert>}
+          {!locked && can('finding:review') && (
             <Box>
               <Typography variant="h6">Architect review</Typography>
               <ErrorAlert error={review.error} />
@@ -242,7 +243,7 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
               </Stack>
             </Box>
           )}
-          {can('waiver:request') && ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (
+          {!locked && can('waiver:request') && ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (
             <Button sx={{ mt: 2 }} onClick={() => setWaiver(true)}>Request waiver</Button>
           )}
           <WaiverDialog open={waiver} findingId={f.id} onClose={() => setWaiver(false)} />

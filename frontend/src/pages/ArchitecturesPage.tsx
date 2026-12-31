@@ -1,5 +1,5 @@
 import { Add, Search } from '@mui/icons-material';
-import { Box, Button, Card, InputAdornment, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TableSortLabel, TextField } from '@mui/material';
+import { Box, Button, Card, InputAdornment, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TableSortLabel, TextField , Chip } from '@mui/material';
 import { useDeferredValue, useState } from 'react';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-dom';
 import { useArchitectures } from '../api/hooks';
@@ -14,10 +14,11 @@ export default function ArchitecturesPage() {
   const [params] = useSearchParams();
   const [search, setSearch] = useState(params.get('search') ?? '');
   const [status, setStatus] = useState(params.get('status') ?? '');
+  const [businessDomain, setBusinessDomain] = useState(params.get('business_domain') ?? '');
   const [type, setType] = useState('');
   const [sort, setSort] = useState('-modified_date');
   const q = useDeferredValue(search);
-  const { data, isLoading, error } = useArchitectures({ page: page + 1, page_size: 20, search: q, status, architecture_type: type, sort });
+  const { data, isLoading, error } = useArchitectures({ page: page + 1, page_size: 20, search: q, status, architecture_type: type, sort, domain: businessDomain || undefined });
   const nav = useNavigate();
   const can = useAuth((s) => s.can);
   const sortBy = (field: string) => setSort(sort === field ? `-${field}` : field);
@@ -40,6 +41,7 @@ export default function ArchitecturesPage() {
       </Stack>
       {isLoading && <Loading />}
       <ErrorAlert error={error} />
+      {businessDomain && <Chip sx={{ mb: 2 }} label={`Business domain: ${businessDomain}`} onDelete={() => setBusinessDomain('')} />}
       <Card>
         <TableContainer>
           <Table aria-label="Architectures">
