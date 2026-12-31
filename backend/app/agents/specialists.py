@@ -1,3 +1,5 @@
+import re
+
 from app.agents.base import SpecialistAgent
 from app.schemas.agent import AgentFinding, Evidence
 from app.schemas.canonical import CanonicalArchitecture
@@ -53,6 +55,31 @@ class TemplateComplianceAgent(SpecialistAgent):
                     confidence=0.7,
                 )
             )
+        names = {c.id: f"{c.name} {c.type}".lower() for c in model.components}
+        for i, rel in enumerate(tv.get("expected_relationships", []), start=1):
+            src, dst = str(rel.get("from", "")).lower(), str(rel.get("to", "")).lower()
+            proto = str(rel.get("protocol") or "").lower()
+            hits = [c for c in model.connections if _names_match(src, names.get(c.source, "")) and _names_match(dst, names.get(c.target, ""))]
+            ok = bool(hits) and (not proto or any(_names_match(proto, f"{c.protocol or ''} {c.label or ''}".lower()) for c in hits))
+            label = f"{rel.get('from')} -> {rel.get('to')}" + (f" [{rel['protocol']}]" if rel.get("protocol") else "")
+            findings.append(
+                AgentFinding(
+                    finding_id=f"TPL-R{i:02d}",
+                    standard_id="EA-001",
+                    rule_id=f"TPL-REL-{i:02d}",
+                    domain="template",
+                    title=f"Expected relationship: {label}",
+                    description="Relationship shown in the diagram." if ok else f"The template expects {label}, which the diagram does not show.",
+                    severity=rel.get("severity", "medium"),
+                    status="compliant" if ok else "non_compliant",
+                    method="template",
+                    is_mandatory=False,
+                    component_ids=sorted({x for c in hits for x in (c.source, c.target)}),
+                    evidence=[Evidence(type="rule", reference=f"Template {tv.get('version', '?')}", excerpt=label)],
+                    recommendation="" if ok else f"Show the {label} flow, or explain why it is not needed.",
+                    confidence=0.8,
+                )
+            )
         for i, field in enumerate(tv.get("required_metadata", []), start=1):
             ok = bool(meta.get(field))
             findings.append(
@@ -76,13 +103,14 @@ class TemplateComplianceAgent(SpecialistAgent):
                 AgentFinding(
                     finding_id="TPL-X01",
                     domain="template",
-                    title="Unrecognized diagram elements need clarification",
-                    description=f"{len(model.clarifications)} element(s) could not be classified: {', '.join(model.unknown_elements[:5])}.",
+                    title="Diagram elements need clarification",
+                    description=f"{len(model.clarifications)} element(s) need clarification: "
+                    + "; ".join(getattr(q, "question", "") or str(q.element_ref) for q in model.clarifications[:5]),
                     severity="low",
                     status="requires_review",
                     method="template",
                     component_ids=[c.element_ref for c in model.clarifications],
-                    recommendation="Confirm the technology and role of these elements.",
+                    recommendation="Answer the clarification question for each element listed, then re-run the evaluation.",
                     confidence=0.5,
                 )
             )
@@ -166,3 +194,8 @@ SPECIALISTS = [
     CostOptimizationAgent(),
 ]
 BY_CODE = {a.code: a for a in SPECIALISTS}
+
+
+def _names_match(term: str, text: str) -> bool:
+    """ "API Management" matches "Azure API Management"; a fragment such as "v" or "man" matches nothing."""
+    return len(term.strip()) >= 2 and re.search(rf"(?<![\w-]){re.escape(term.strip())}(?![\w-])", text) is not None

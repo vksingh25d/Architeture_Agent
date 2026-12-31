@@ -47,7 +47,7 @@ export default function ComparePage() {
               </ResponsiveContainer>
             </Section>
           </Grid>
-          {[['Resolved in B', data.resolved, 'success'], ['New gaps in B', data.new_gaps, 'error'], ['Still open', data.persisting, 'warning'], ['Waived in B', (data as { waived?: { b?: string[] } }).waived?.b ?? [], 'info']].map(([title, items, color]) => (
+          {[['Resolved in B', data.resolved, 'success'], ['New gaps in B', data.new_gaps, 'error'], ['Still open', data.persisting, 'warning'], ['Waived in A', (data as { waived?: { a?: string[] } }).waived?.a ?? [], 'info'], ['Waived in B', (data as { waived?: { b?: string[] } }).waived?.b ?? [], 'info']].map(([title, items, color]) => (
             <Grid key={title as string} size={{ xs: 12, md: 3 }}>
               <Section title={`${title} (${(items as string[]).length})`}>
                 <Stack direction="row" sx={{ flexWrap: 'wrap', gap: 1 }}>
@@ -56,6 +56,23 @@ export default function ComparePage() {
               </Section>
             </Grid>
           ))}
+          <Grid size={{ xs: 12 }}>
+            <Section title="Governance">
+              <Stack direction={{ xs: 'column', md: 'row' }} sx={{ gap: 3 }}>
+                {(['a', 'b'] as const).map((k) => {
+                  const g = (data as { governance?: Record<'a' | 'b', { decisions: { decision: string; decided_by: string }[]; reviewed_findings: number; waived_findings: number; open_blocking_findings: number }> }).governance?.[k];
+                  const last = g?.decisions.at(-1);
+                  return (
+                    <Box key={k} sx={{ flex: 1 }}>
+                      <Typography variant="subtitle2">{k.toUpperCase()}</Typography>
+                      <Typography variant="body2">ARB decision: {last ? `${last.decision.replace(/_/g, ' ')} by ${last.decided_by}` : 'none yet'}</Typography>
+                      <Typography variant="body2">Reviewed findings: {g?.reviewed_findings ?? 0} · Waived: {g?.waived_findings ?? 0} · Open blockers: {g?.open_blocking_findings ?? 0}</Typography>
+                    </Box>
+                  );
+                })}
+              </Stack>
+            </Section>
+          </Grid>
         </Grid>
       )}
     </Box>

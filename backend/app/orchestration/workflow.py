@@ -27,6 +27,7 @@ class EvalState(TypedDict, total=False):
     enabled_agents: set[str]
     standards: list[str]
     weights: dict[str, float] | None
+    standard_settings: dict | None
     context: dict[str, Any]
     plan: Any
     graph_findings: list
@@ -97,7 +98,7 @@ def build_workflow(progress: ProgressFn):
 
     async def consolidate_node(state: EvalState) -> EvalState:
         await progress("consolidating", 90, {"agent_code": "consolidator", "status": "running", "attempt": 1})
-        card, summary, conflicts, tin, tout = await consolidate(state["results"], state.get("weights"))
+        card, summary, conflicts, tin, tout = await consolidate(state["results"], state.get("weights"), state.get("standard_settings"))
         await progress("consolidating", 95, {"agent_code": "consolidator", "status": "completed", "attempt": 1, "summary": summary})
         return {"scorecard": card, "summary": summary, "conflicts": conflicts, "tokens": {"input": tin, "output": tout}}
 
@@ -122,6 +123,7 @@ async def run_evaluation(
     weights: dict[str, float] | None,
     context: dict,
     progress: ProgressFn,
+    standard_settings: dict | None = None,
 ) -> EvalState:
     workflow = build_workflow(progress)
     return await workflow.ainvoke(
@@ -131,6 +133,7 @@ async def run_evaluation(
             "enabled_agents": enabled_agents,
             "standards": standards,
             "weights": weights,
+            "standard_settings": standard_settings,
             "context": context,
         }
     )

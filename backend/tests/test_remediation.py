@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.document_processing.extractor import is_connector_label
 from app.document_processing.parsers import edges_from_text_lines
 from app.integrations.document_intelligence import text_to_diagram
+from tests.conftest import login
 
 DRAWIO = b'<mxfile><diagram id="d"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="Orders API" vertex="1" parent="1"/></root></mxGraphModel></diagram></mxfile>'
 
@@ -174,3 +175,112 @@ async def test_bad_input_returns_4xx_with_reference(client):
     assert r.status_code == 422 and r.json()["error"]["correlation_id"]
     assert (await client.get("/api/v1/evaluations/does-not-exist/findings", headers=ea)).status_code == 404
     assert (await client.get("/api/v1/knowledge/search", params={"q": "tls", "top_k": -3}, headers=ea)).status_code == 422
+
+
+async def test_html_standard_with_script_is_rejected(client):
+    h = await login(client, "admin@demo.local")
+    listing = (await client.get("/api/v1/standards", headers=h)).json()
+    std = (listing["items"] if isinstance(listing, dict) else listing)[0]
+    html = b"<html><body><h1>Encryption</h1><p>All data must be encrypted at rest with AES-256.</p><script>alert(1)</script></body></html>"
+    r = await client.post(
+        f"/api/v1/standards/{std['id']}/documents",
+        data={"version": "9.1", "effective_date": "2026-01-01"},
+        files={"file": ("std.html", html, "text/html")},
+        headers=h,
+    )
+    assert r.status_code in (400, 422) and "scripts" in r.text
+
+
+async def test_arb_queue_and_run_report_reflect_current_blockers(client):
+    reviewer = await login(client, "arb.reviewer@demo.local")
+    queue = (await client.get("/api/v1/reviews/pending", headers=reviewer)).json()
+    for e in queue:
+        findings = (await client.get(f"/api/v1/evaluations/{e['id']}/findings", headers=reviewer, params={"page_size": 200})).json()["items"]
+        open_blockers = [
+            f
+            for f in findings
+            if f["is_mandatory"]
+            and f["severity"] == "critical"
+            and f["evaluation_status"] == "non_compliant"
+            and f["remediation_status"] not in ("waived", "resolved")
+        ]
+        assert e["auto_approval_blocked"] == bool(open_blockers)
+
+
+async def test_risk_drilldown_matches_dashboard_risks(client):
+    h = await login(client, "ea.lead@demo.local")
+    risks = (await client.get("/api/v1/dashboard", headers=h)).json()["risk_counts"]
+    crit = (await client.get("/api/v1/evaluations", headers=h, params={"risk": "critical", "page_size": 100})).json()["items"]
+    assert bool(crit) == bool(risks["critical"])
+    for e in crit:
+        findings = (await client.get(f"/api/v1/evaluations/{e['id']}/findings", headers=h, params={"page_size": 200})).json()["items"]
+        assert any(
+            f["severity"] == "critical"
+            and f["evaluation_status"] in ("non_compliant", "partially_compliant")
+            and f["remediation_status"] not in ("waived", "resolved")
+            for f in findings
+        )
+        assert "locked_reason" in (await client.get(f"/api/v1/evaluations/{e['id']}", headers=h)).json()
+    assert (await client.get("/api/v1/evaluations", headers=h, params={"risk": "severe"})).status_code == 422
+
+
+def test_active_content_variants_rejected():
+    from app.document_processing.active_content import active_content as _active_content
+
+    for bad in (
+        b'<a href="jav&#x61;script:alert(1)">x</a>',
+        b'<a href="java\tscript:alert(1)">x</a>',
+        b"<svg/onload=alert(1)>",
+        b'<a href="data:text/html;base64,xx">x</a>',
+        b'<meta http-equiv="refresh" content="0;url=x">',
+        b"<base href=//x><form><input type=password></form>",
+        b"<frameset><frame src=x></frameset>",
+        b"<applet code=x>",
+        b"# Title\n<script>alert(1)</script>",
+    ):
+        assert _active_content(bad), bad
+    assert not _active_content(b"<h1>Standard</h1><p>Use TLS 1.2; data: classified.</p><a href='https://x'>link</a>")
+
+
+def test_dashed_border_becomes_zone_box():
+    from app.document_processing.parsers import _dashed_boxes
+
+    segs = []
+    for x in range(100, 300, 8):
+        segs += [{"x0": x, "x1": x + 4, "top": 50, "bottom": 50}, {"x0": x, "x1": x + 4, "top": 200, "bottom": 200}]
+    for y in range(50, 200, 8):
+        segs += [{"x0": 100, "x1": 100, "top": y, "bottom": y + 4}, {"x0": 300, "x1": 300, "top": y, "bottom": y + 4}]
+    assert _dashed_boxes(segs) == [[100, 50, 200, 150]]
+    elbow = [s for s in segs if (s["top"] == s["bottom"] == 50) or s["x0"] == 300]
+    assert _dashed_boxes(elbow) == []
+
+
+def test_active_content_real_tags_and_links_only():
+    from app.document_processing.active_content import active_content as _active_content
+
+    for bad, md in (
+        (b"\xff\xfe" + "<p>x</p><script>alert(1)</script>".encode("utf-16-le"), False),
+        ("<p>x</p><script>alert(1)</script>".encode("utf-16-le"), False),
+        (b'<a href="data:image/svg+xml;base64,xx">x</a>', False),
+        (b"# Title\n<script>alert(1)</script>", True),
+        (b"[x](javascript:alert(1))", True),
+        (b"[x](jav&#x61;script:alert(1))", True),
+    ):
+        assert _active_content(bad, markdown=md), bad
+    assert not _active_content(b"- JavaScript: ES2022 or later\n- Never use `<form>` or `<script>` in pages\n```\n<script>x</script>\n```\n", markdown=True)
+    assert not _active_content(b"<p>JavaScript: ES2022 or later.</p><p>Do not use &lt;form&gt; or &lt;script&gt; tags.</p><img src='data:image/png;base64,xx'>")
+
+
+def test_downgraded_standard_caps_findings_before_scoring():
+    from types import SimpleNamespace
+
+    from app.agents.consolidator import apply_standard_settings
+
+    class F(SimpleNamespace):
+        def model_copy(self, update):
+            return F(**{**vars(self), **update})
+
+    r = SimpleNamespace(findings=[F(standard_id="SEC-001", severity="critical", is_mandatory=True), F(standard_id="X-1", severity="high", is_mandatory=True)])
+    apply_standard_settings([r], {"SEC-001": ("low", "optional")})
+    assert (r.findings[0].severity, r.findings[0].is_mandatory) == ("low", False)
+    assert (r.findings[1].severity, r.findings[1].is_mandatory) == ("high", True)

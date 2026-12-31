@@ -2,6 +2,7 @@
 
 import html
 import io
+import logging
 import re
 import zipfile
 from dataclasses import dataclass, field
@@ -138,6 +139,14 @@ def parse_drawio(data: bytes) -> RawDiagram:
                     diagram.text.append(value)
                     continue
                 diagram.shapes.append(RawShape(cid, value, style, page_no, bbox, cell.get("parent"), is_container))
+    # A shape drawn on top of a VNet or zone without being grouped into it still belongs to it.
+    zones = [z for z in diagram.shapes if z.is_container and z.bbox]
+    zone_ids = {z.element_id for z in zones}
+    for sh in diagram.shapes:
+        if sh.bbox and not sh.is_container and sh.parent not in zone_ids:
+            outer = [z for z in zones if z.page == sh.page and _contains(z.bbox, sh.bbox)]
+            if outer:
+                sh.parent = min(outer, key=lambda z: z.bbox[2] * z.bbox[3]).element_id
     return diagram
 
 
@@ -150,7 +159,8 @@ def parse_vsdx(data: bytes) -> RawDiagram:
         diagram.pages = max(1, len(pages))
         connector_labels: dict[str, str] = {}
         seen_ids: set[str] = set()
-        label_ids: dict[tuple[int, str], str] = {}
+        label_ids: dict[str, str] = {}
+        edge_pairs: set[tuple[str, str]] = set()
         alias: dict[str, str] = {}
         for page_no, name in enumerate(pages, start=1):
             root = ET.fromstring(zf.read(name))
@@ -168,7 +178,7 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     connector_labels[element_id] = text
                 elif text and element_id not in seen_ids:
                     seen_ids.add(element_id)
-                    first = label_ids.setdefault((page_no, text.lower()), element_id)
+                    first = label_ids.setdefault(text.lower(), element_id)
                     if first != element_id:
                         alias[element_id] = first
                     else:
@@ -182,16 +192,14 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     end = connect.get("FromCell")
                     by_connector.setdefault(cid, {})["source" if end == "BeginX" else "target"] = connect.get("ToSheet")
                 for cid, ends in by_connector.items():
-                    if "source" in ends and "target" in ends:
-                        diagram.edges.append(
-                            RawEdge(
-                                f"p{page_no}-c{cid}",
-                                alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}"),
-                                alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}"),
-                                connector_labels.get(f"p{page_no}-s{cid}", ""),
-                                page_no,
-                            )
-                        )
+                    if "source" not in ends or "target" not in ends:
+                        continue
+                    src = alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}")
+                    dst = alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}")
+                    if (src, dst) in edge_pairs:
+                        continue
+                    edge_pairs.add((src, dst))
+                    diagram.edges.append(RawEdge(f"p{page_no}-c{cid}", src, dst, connector_labels.get(f"p{page_no}-s{cid}", ""), page_no))
         diagram.shapes = [s for s in diagram.shapes if s.label]
     return diagram
 
@@ -238,6 +246,28 @@ def _svg_distance(pt: tuple[float, float], box: list[float]) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def _contains(outer: list[float], inner: list[float]) -> bool:
+    return (
+        outer[0] <= inner[0]
+        and outer[1] <= inner[1]
+        and outer[0] + outer[2] >= inner[0] + inner[2]
+        and outer[1] + outer[3] >= inner[1] + inner[3]
+        and outer[2] * outer[3] > inner[2] * inner[3]
+    )
+
+
+def mark_svg_containers(shapes: list[RawShape]) -> None:
+    """A labelled box that encloses other labelled boxes (a VNet, subnet or zone) is a container, not a flow endpoint."""
+    boxed = [s for s in shapes if s.bbox and s.bbox[2] * s.bbox[3] > 0]
+    for s in boxed:
+        s.is_container = any(o is not s and _contains(s.bbox, o.bbox) for o in boxed)
+    for o in boxed:
+        if not o.is_container:
+            parents = [s for s in boxed if s.is_container and _contains(s.bbox, o.bbox)]
+            if parents:
+                o.parent = min(parents, key=lambda s: s.bbox[2] * s.bbox[3]).element_id
+
+
 def parse_svg(data: bytes) -> RawDiagram:
     from app.document_processing.extractor import is_connector_label
 
@@ -261,26 +291,125 @@ def parse_svg(data: bytes) -> RawDiagram:
         bbox = None
         if x is not None and y is not None:
             inside = [b for b in boxes if b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]]
-            bbox = list(min(inside, key=lambda b: b[2] * b[3]) if inside else (x, y, 0.0, 0.0))
+            # An arrow label sits on a line, not in a box: it must not take over a background or zone box it happens to fall inside.
+            bbox = [x, y, 0.0, 0.0] if is_connector_label(label) or not inside else list(min(inside, key=lambda b: b[2] * b[3]))
         diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
-    nodes = [s for s in diagram.shapes if s.bbox and not is_connector_label(s.label)]
+    mark_svg_containers(diagram.shapes)
+    nodes = [s for s in diagram.shapes if s.bbox and not s.is_container and not is_connector_label(s.label)]
     tags = [s for s in diagram.shapes if s.bbox and is_connector_label(s.label)]
+    segments = [(ends, bool(el.get("marker-start") and el.get("marker-end"))) for el in root.iter() if (ends := _svg_line_ends(el))]
+    diagram.edges += _link_shapes(nodes, tags, segments, "svg-edge", 1)
+    return diagram
+
+
+def _link_shapes(nodes: list[RawShape], tags: list[RawShape], segments, prefix: str, page: int, reach: float = 40) -> list[RawEdge]:
+    """Turns drawn lines into edges between the labelled shapes their two ends touch; a protocol label near the middle names the edge."""
+    edges: list[RawEdge] = []
     seen: set[tuple[str, str]] = set()
-    for el in root.iter():
-        ends = _svg_line_ends(el)
-        if not ends or len(nodes) < 2:
-            continue
+    if len(nodes) < 2:
+        return edges
+    for ends, both in segments:
         src = min(nodes, key=lambda s: _svg_distance(ends[0], s.bbox))
         dst = min(nodes, key=lambda s: _svg_distance(ends[1], s.bbox))
-        if src is dst or _svg_distance(ends[0], src.bbox) > 40 or _svg_distance(ends[1], dst.bbox) > 40 or (src.element_id, dst.element_id) in seen:
+        if src is dst or _svg_distance(ends[0], src.bbox) > reach or _svg_distance(ends[1], dst.bbox) > reach or (src.element_id, dst.element_id) in seen:
             continue
         seen.add((src.element_id, dst.element_id))
         mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
         tag = min(tags, key=lambda s: _svg_distance(mid, s.bbox), default=None)
-        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= 40 else ""
-        both = bool(el.get("marker-start") and el.get("marker-end"))
-        diagram.edges.append(RawEdge(f"svg-edge-{len(seen)}", src.element_id, dst.element_id, label, 1, both))
-    return diagram
+        label = tag.label if tag is not None and _svg_distance(mid, tag.bbox) <= reach else ""
+        edges.append(RawEdge(f"{prefix}-{len(seen)}", src.element_id, dst.element_id, label, page, both))
+    return edges
+
+
+def _closed_path(curve: dict) -> bool:
+    """A rounded box or any outline drawn as a path, as Chrome and most diagram tools print them, rather than a connector."""
+    pts = curve.get("pts") or []
+    if len(pts) < 4:
+        return False
+    w, h = curve["x1"] - curve["x0"], curve["bottom"] - curve["top"]
+    ends_meet = abs(pts[0][0] - pts[-1][0]) < 2 and abs(pts[0][1] - pts[-1][1]) < 2
+    return (ends_meet or bool(curve.get("fill"))) and w > 4 and h > 4
+
+
+def _dashed_boxes(segs: list[dict]) -> list[list[float]]:
+    """A dashed VNet or zone border prints as many short dashes; dashes that chain into an outline with four sides make one box."""
+    dashes = [s for s in segs if max(s["x1"] - s["x0"], s["bottom"] - s["top"]) < 20 and min(s["x1"] - s["x0"], s["bottom"] - s["top"]) < 2]
+    parent = list(range(len(dashes)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(dashes):
+        for j in range(i):
+            b = dashes[j]
+            if a["x0"] - 12 <= b["x1"] and b["x0"] - 12 <= a["x1"] and a["top"] - 12 <= b["bottom"] and b["top"] - 12 <= a["bottom"]:
+                parent[find(i)] = find(j)
+    groups: dict[int, list[dict]] = {}
+    for i, d in enumerate(dashes):
+        groups.setdefault(find(i), []).append(d)
+    out = []
+    for g in groups.values():
+        x0, top, x1, bottom = min(d["x0"] for d in g), min(d["top"] for d in g), max(d["x1"] for d in g), max(d["bottom"] for d in g)
+        sides = [sum(abs(d[k] - v) < 3 for d in g) for k, v in (("x0", x0), ("x1", x1), ("top", top), ("bottom", bottom))]
+        if len(g) >= 8 and x1 - x0 > 40 and bottom - top > 40 and min(sides) >= 2:
+            out.append([x0, top, x1 - x0, bottom - top])
+    return out
+
+
+def _pdf_vectors(data: bytes, diagram: RawDiagram) -> None:
+    """Reads boxes, their labels and the lines between them from a vector PDF, replacing the plain text lines of that page."""
+    import pdfplumber
+
+    from app.document_processing.extractor import is_connector_label
+
+    with pdfplumber.open(io.BytesIO(data)) as pdf:
+        for page_no, page in enumerate(pdf.pages[:20], start=1):
+            shut = [c for c in page.curves if _closed_path(c)]
+            outlines = [r for r in [*page.rects, *shut] if r["x1"] - r["x0"] > 4 and r["bottom"] - r["top"] > 4]
+            boxes = [[r["x0"], r["top"], r["x1"] - r["x0"], r["bottom"] - r["top"]] for r in outlines]
+            # A filled panel with no border behind several boxes is the page background, not a zone.
+            boxes = [
+                b
+                for r, b in zip(outlines, boxes, strict=True)
+                if b[2] * b[3] < 0.8 * page.width * page.height and (r.get("stroke") or sum(_contains(b, o) for o in boxes) < 2)
+            ]
+            boxes += _dashed_boxes([*page.lines, *(c for c in page.curves if not _closed_path(c))])
+            if not boxes:
+                continue
+            holds = [any(j != i and _contains(b, o) for j, o in enumerate(boxes)) for i, b in enumerate(boxes)]
+            texts: dict[int, list[str]] = {}
+            loose: list[dict] = []
+            for w in sorted(page.extract_words(), key=lambda w: (round(w["top"]), w["x0"])):
+                cx, cy = (w["x0"] + w["x1"]) / 2, (w["top"] + w["bottom"]) / 2
+                inside = [i for i, b in enumerate(boxes) if b[0] <= cx <= b[0] + b[2] and b[1] <= cy <= b[1] + b[3]]
+                if inside and holds[min(inside, key=lambda i: boxes[i][2] * boxes[i][3])] and is_connector_label(w["text"]):
+                    inside = []
+                if inside:
+                    texts.setdefault(min(inside, key=lambda i: boxes[i][2] * boxes[i][3]), []).append(w["text"])
+                elif loose and abs(loose[-1]["top"] - w["top"]) < 2 and w["x0"] - loose[-1]["x1"] < 12:
+                    loose[-1].update(text=f"{loose[-1]['text']} {w['text']}", x1=w["x1"], bottom=max(loose[-1]["bottom"], w["bottom"]))
+                else:
+                    loose.append(dict(w))
+            free = [RawShape("", clean_label(w["text"]), "", page_no, [w["x0"], w["top"], w["x1"] - w["x0"], w["bottom"] - w["top"]]) for w in loose]
+            shapes = [
+                RawShape(f"pdf-p{page_no}-b{i}", label, "", page_no, boxes[i]) for i, t in sorted(texts.items()) if (label := clean_label(" ".join(t))[:150])
+            ]
+            if len(shapes) < 2:
+                continue
+            mark_svg_containers(shapes)
+            diagram.shapes = [s for s in diagram.shapes if s.page != page_no] + shapes
+            nodes = [s for s in shapes if not s.is_container and not is_connector_label(s.label)]
+            tags = [s for s in shapes + free if is_connector_label(s.label)]
+            segments = [
+                (((p[0][0], p[0][1]), (p[-1][0], p[-1][1])), False)
+                for seg in page.lines + [c for c in page.curves if not _closed_path(c)]
+                if len(p := seg.get("pts") or []) >= 2
+            ]
+            diagram.edges += _link_shapes(nodes, tags, segments, f"pdf-p{page_no}-edge", page_no, reach=12)
+            diagram.method = "pdf_vector"
 
 
 def parse_pdf(data: bytes) -> RawDiagram:
@@ -302,6 +431,10 @@ def parse_pdf(data: bytes) -> RawDiagram:
                 diagram.shapes.append(RawShape(f"pdf-p{page_no}-l{idx}", line, "", page_no))
             else:
                 diagram.text.append(line)
+    try:
+        _pdf_vectors(data, diagram)
+    except Exception:  # noqa: BLE001 - vector reading is best effort; the text lines above still stand
+        logging.getLogger(__name__).warning("PDF vector reading failed; using text lines only", exc_info=True)
     return diagram
 
 

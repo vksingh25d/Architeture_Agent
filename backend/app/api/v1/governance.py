@@ -38,7 +38,18 @@ async def list_findings(
         stmt = stmt.where(Finding.title.ilike(f"%{search}%"))
     if not params.sort:
         stmt = stmt.order_by(Finding.finding_ref)
-    return await paginate(db, stmt, params, Finding, S.finding, {"severity", "domain", "evaluation_status", "confidence", "finding_ref"})
+    page = await paginate(db, stmt, params, Finding, S.finding, {"severity", "domain", "evaluation_status", "confidence", "finding_ref"})
+    ids = [i["id"] for i in page["items"]]
+    if ids:
+        by_finding: dict[str, list] = {}
+        for e in (await db.execute(select(EvidenceReference).where(EvidenceReference.finding_id.in_(ids)))).scalars():
+            by_finding.setdefault(e.finding_id, []).append(
+                {"type": e.evidence_type, "reference": e.reference, "excerpt": e.excerpt, "location": e.location, "score": e.score}
+            )
+        for i in page["items"]:
+            if not i.get("evidence"):
+                i["evidence"] = by_finding.get(i["id"], [])
+    return page
 
 
 @router.get("/findings/{finding_id}")
@@ -52,7 +63,8 @@ async def get_finding(finding_id: str, db: AsyncSession = Depends(get_db), _: Pr
     return {**S.finding(f, recs, ev), "waivers": [S.waiver(w) for w in waivers]}
 
 
-async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
+async def lock_reason(db: AsyncSession, evaluation_id: str) -> tuple[str, dict] | None:
+    """Why an evaluation's findings and waivers can no longer change, or None while it is open for review."""
     ev = await db.get(Evaluation, evaluation_id)
     final = (
         (await db.execute(select(Approval).where(Approval.evaluation_id == evaluation_id, Approval.decision.notin_(["deferred", "escalated"]))))
@@ -60,7 +72,7 @@ async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
         .first()
     )
     if final is not None:
-        raise ConflictError(f"Evaluation {ev.reference} has a final ARB decision ({final.decision.replace('_', ' ')}); its findings and waivers are locked")
+        return f"Evaluation {ev.reference} has a final ARB decision ({final.decision.replace('_', ' ')}); its findings and waivers are locked", {}
     latest = (
         (
             await db.execute(
@@ -73,9 +85,14 @@ async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
         .first()
     )
     if latest is not None and latest.id != ev.id:
-        raise ConflictError(
-            f"Evaluation {ev.reference} is superseded by {latest.reference}; review the latest run", details={"latest_evaluation_id": latest.id}
-        )
+        return f"Evaluation {ev.reference} is superseded by {latest.reference}; review the latest run", {"latest_evaluation_id": latest.id}
+    return None
+
+
+async def _ensure_reviewable(db: AsyncSession, evaluation_id: str) -> None:
+    if lock := await lock_reason(db, evaluation_id):
+        msg, details = lock
+        raise ConflictError(msg, details=details) if details else ConflictError(msg)
 
 
 async def _with_context(db: AsyncSession, page: dict) -> dict:
@@ -211,6 +228,11 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         modified_by=p.email,
     )
     db.add(appr)
+    if body.decision not in ("deferred", "escalated"):
+        pending = (await db.execute(select(Waiver).where(Waiver.evaluation_id == ev.id, Waiver.status == "requested"))).scalars().all()
+        for w in pending:
+            w.status, w.modified_by = "closed", p.email
+            w.decision_comment = f"Closed without a decision: {ev.reference} received a final ARB decision ({body.decision.replace('_', ' ')})"
     ev.architecture.status = {
         "approved": "approved",
         "approved_with_conditions": "approved_with_conditions",
@@ -232,7 +254,7 @@ async def decide(evaluation_id: str, body: ApprovalDecision, db: AsyncSession = 
         ev.architecture.solution_architect or ev.created_by,
         f"ARB decision: {body.decision.replace('_', ' ')}",
         f"{ev.architecture.name}: {body.comments}" + (f" Conditions: {'; '.join(body.conditions)}" if body.conditions else ""),
-        f"/architectures/{ev.architecture_id}",
+        f"/evaluations/{ev.id}",
     )
     await db.commit()
     return S.approval(appr)
@@ -249,7 +271,23 @@ async def pending_reviews(db: AsyncSession = Depends(get_db), _: Principal = Dep
     latest: dict[str, Evaluation] = {}
     for e in evs:
         latest.setdefault(e.architecture_id, e)
-    return [S.evaluation(e) for e in latest.values() if e.architecture.status in ("pending_review", "escalated", "deferred")]
+    queue = [e for e in latest.values() if e.architecture.status in ("pending_review", "escalated", "deferred")]
+    blocked = set(
+        (
+            await db.execute(
+                select(Finding.evaluation_id).where(
+                    Finding.evaluation_id.in_([e.id for e in queue]),
+                    Finding.is_mandatory.is_(True),
+                    Finding.severity == "critical",
+                    Finding.evaluation_status == "non_compliant",
+                    Finding.remediation_status.notin_(["waived", "resolved"]),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [{**S.evaluation(e), "auto_approval_blocked": e.id in blocked} for e in queue]
 
 
 @router.post("/waivers", status_code=201)
@@ -290,7 +328,11 @@ async def list_waivers(
     stmt = select(Waiver).order_by(Waiver.created_date.desc())
     if status:
         stmt = stmt.where(Waiver.status == status)
-    return await _with_context(db, await paginate(db, stmt, params, Waiver, S.waiver, set()))
+    page = await _with_context(db, await paginate(db, stmt, params, Waiver, S.waiver, set()))
+    for item in page["items"]:
+        lock = await lock_reason(db, item["evaluation_id"]) if item.get("status") == "requested" and item.get("evaluation_id") else None
+        item["locked_reason"] = lock[0] if lock else None
+    return page
 
 
 @router.post("/waivers/{waiver_id}/decision")

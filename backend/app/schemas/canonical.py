@@ -93,6 +93,12 @@ class Clarification(BaseModel):
     reason: str
 
 
+class ResolvedClarification(BaseModel):
+    element_ref: str
+    answer: str
+    outcome: str
+
+
 class CanonicalArchitecture(BaseModel):
     architecture_id: str
     title: str | None = None
@@ -104,6 +110,7 @@ class CanonicalArchitecture(BaseModel):
     text_annotations: list[str] = Field(default_factory=list)
     unknown_elements: list[str] = Field(default_factory=list)
     clarifications: list[Clarification] = Field(default_factory=list)
+    resolved_clarifications: list[ResolvedClarification] = Field(default_factory=list)
     extraction_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     extraction_methods: list[str] = Field(default_factory=list)
 

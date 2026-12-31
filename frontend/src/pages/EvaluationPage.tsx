@@ -8,8 +8,8 @@ import { Controller, useForm } from 'react-hook-form';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { Bar, BarChart, CartesianGrid, Cell, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { z } from 'zod';
-import { api } from '../api/client';
-import { useApiMutation, useEvaluation, useFinding, useFindings } from '../api/hooks';
+import { api, errorMessage } from '../api/client';
+import { useApiMutation, useArchitecture, useEvaluation, useFinding, useFindings } from '../api/hooks';
 import type { Evaluation } from '../api/types';
 import ArchitectureGraph from '../components/ArchitectureGraph';
 import { formatItem } from '../utils/format';
@@ -65,7 +65,7 @@ export default function EvaluationPage() {
               <Stack direction="row" spacing={1} sx={{ mb: 1 }}><StatusChip status={ev.outcome} /><StatusChip status={ev.status} /></Stack>
               <Typography>{ev.scoring_explanation?.summary}</Typography>
               {(ev.open_blocking_findings?.length ?? 0) > 0 && (
-                <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.scoring_explanation?.blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
+                <Alert severity="error" sx={{ mt: 1 }}>Automatic approval blocked: mandatory critical controls failed ({ev.open_blocking_findings?.join(', ')}). An ARB reviewer must decide after a waiver or a fix.</Alert>
               )}
             </Box>
             <Stack spacing={0.5} sx={{ minWidth: 200 }}>
@@ -107,8 +107,8 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Domain scores">
           <ResponsiveContainer width="100%" height={300}>
-            <BarChart data={scores} layout="vertical" margin={{ left: 30 }}>
-              <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" domain={[0, 100]} /><YAxis type="category" dataKey="label" width={110} /><Tooltip />
+            <BarChart data={scores.map((s) => ({ ...s, label: s.status === 'not_assessed' ? `${s.label} (n/a)` : s.label }))} layout="vertical" margin={{ left: 30 }}>
+              <CartesianGrid strokeDasharray="3 3" /><XAxis type="number" domain={[0, 100]} /><YAxis type="category" dataKey="label" width={110} /><Tooltip formatter={(v, _n, item) => (item?.payload?.status === 'not_assessed' ? '–' : v)} />
               <Bar dataKey="score" name="Score">{scores.map((s) => <Cell key={s.domain} fill={statusColor[s.status] ?? '#4f46e5'} />)}</Bar>
             </BarChart>
           </ResponsiveContainer>
@@ -117,10 +117,10 @@ function Overview({ ev }: { ev: Evaluation }) {
       <Grid size={{ xs: 12, md: 6 }}>
         <Section title="Coverage and confidence">
           <ResponsiveContainer width="100%" height={300}>
-            <RadarChart data={scores.map((s) => ({ ...s, coverage: Math.round(s.evidence_coverage * 100), confidence: Math.round(s.agent_confidence * 100) }))}>
+            <RadarChart data={scores.map((s) => ({ ...s, label: s.status === 'not_assessed' ? `${s.label} (n/a)` : s.label, coverage: s.evidence_coverage == null ? null : Math.round(s.evidence_coverage * 100), confidence: s.agent_confidence == null ? null : Math.round(s.agent_confidence * 100) }))}>
               <PolarGrid /><PolarAngleAxis dataKey="label" /><PolarRadiusAxis domain={[0, 100]} />
               <Radar dataKey="coverage" name="Evidence coverage %" stroke="#06b6d4" fill="#06b6d4" fillOpacity={0.35} />
-              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip />
+              <Radar dataKey="confidence" name="Agent confidence %" stroke="#7c3aed" fill="#7c3aed" fillOpacity={0.25} /><Tooltip filterNull={false} formatter={(v) => (v == null ? '–' : `${v}%`)} />
             </RadarChart>
           </ResponsiveContainer>
         </Section>
@@ -131,12 +131,20 @@ function Overview({ ev }: { ev: Evaluation }) {
             <TableHead><TableRow><TableCell>Domain</TableCell><TableCell align="right">Weight</TableCell><TableCell align="right">Score</TableCell><TableCell align="right">Weighted</TableCell><TableCell align="right">Passed</TableCell><TableCell>Status</TableCell><TableCell>Explanation</TableCell></TableRow></TableHead>
             <TableBody>
               {scores.map((s) => (
-                <TableRow key={s.domain}><TableCell>{s.label}</TableCell><TableCell align="right">{Math.round(s.weight * 100)}%</TableCell><TableCell align="right">{s.score}</TableCell>
-                  <TableCell align="right">{s.weighted_score.toFixed(1)}</TableCell><TableCell align="right">{s.controls_passed}/{s.controls_evaluated}</TableCell><TableCell><StatusChip status={s.status} /></TableCell><TableCell>{s.explanation}</TableCell></TableRow>
+                <TableRow key={s.domain}><TableCell>{s.label}</TableCell><TableCell align="right">{Math.round(s.weight * 100)}%</TableCell><TableCell align="right">{s.status === 'not_assessed' ? '–' : s.score}</TableCell>
+                  <TableCell align="right">{s.status === 'not_assessed' ? '–' : s.weighted_score.toFixed(1)}</TableCell><TableCell align="right">{s.status === 'not_assessed' ? '–' : `${s.controls_passed}/${s.controls_evaluated}`}</TableCell><TableCell><StatusChip status={s.status} /></TableCell><TableCell>{s.explanation}</TableCell></TableRow>
               ))}
             </TableBody>
           </Table>
           <Box component="ul" sx={{ mt: 2, mb: 0 }}>{ev.scoring_explanation?.lines?.map((l) => <li key={l}><Typography variant="body2">{l}</Typography></li>)}</Box>
+          {(ev.scoring_explanation?.manifest?.standards?.length ?? 0) > 0 && (
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="subtitle2">Standards applied</Typography>
+              {ev.scoring_explanation?.manifest?.standards?.map((s) => (
+                <Typography key={s.standard_id} variant="body2" color="text.secondary">{s.standard_id}{s.version ? ` v${s.version}` : ''}{s.name ? ` · ${s.name}` : ''}: {s.status}</Typography>
+              ))}
+            </Box>
+          )}
         </Section>
       </Grid>
       {ev.supervisor_plan && (
@@ -161,7 +169,7 @@ function Findings({ ev }: { ev: Evaluation }) {
   const { data, isLoading, error } = useFindings(ev.id, { page: page + 1, page_size: 25, ...filters });
   const set = (k: keyof typeof filters) => (e: React.ChangeEvent<HTMLInputElement>) => { setFilters({ ...filters, [k]: e.target.value }); setPage(0); };
   const opts: Record<keyof typeof filters, string[]> = {
-    severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: (ev.scores ?? []).map((s) => s.domain),
+    severity: ['critical', 'high', 'medium', 'low', 'informational'], domain: [...new Set([...(ev.scores ?? []).map((s) => s.domain), 'template', 'cloud', 'security', 'integration', 'data', 'nfr', 'devops', 'cost'])],
     evaluation_status: ['compliant', 'partially_compliant', 'non_compliant', 'insufficient_evidence', 'requires_review', 'not_applicable'], method: ['rule', 'graph', 'rag', 'template'],
   };
   return (
@@ -190,19 +198,19 @@ function Findings({ ev }: { ev: Evaluation }) {
         </TableBody>
       </Table>
       <TablePagination component="div" count={data?.total ?? 0} page={page} rowsPerPage={25} rowsPerPageOptions={[25]} onPageChange={(_, p) => setPage(p)} />
-      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} onClose={() => setSelected(undefined)} />
+      <FindingDrawer key={selected ?? 'none'} id={selected} model={ev.canonical_model} locked={ev.locked_reason} onClose={() => setSelected(undefined)} />
     </Box>
   );
 }
 
-function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation['canonical_model']; onClose: () => void }) {
+function FindingDrawer({ id, model, locked, onClose }: { id?: string; model?: Evaluation['canonical_model']; locked?: string | null; onClose: () => void }) {
   const { data: f } = useFinding(id);
   const can = useAuth((s) => s.can);
   const [comment, setComment] = useState('');
   const [waiver, setWaiver] = useState(false);
   const [changes, setChanges] = useState({ severity: '', evaluation_status: '', assigned_owner: '', remediation_status: '' });
   const changed = Object.fromEntries(Object.entries(changes).filter(([, v]) => v));
-  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
+  const review = useApiMutation<{ decision: string }>('post', () => `/findings/${id}/review`, [['finding', id ?? ''], ['findings'], ['evaluation'], ['evaluations']], ({ decision }) => ({ decision, comment, ...(decision === 'modified' ? changed : {}) }));
   return (
     <Drawer anchor="right" open={!!id} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 620 }, p: 3 } }}>
       {f && (
@@ -223,7 +231,8 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
           {f.waivers?.map((w) => <Alert key={w.id} severity="info" sx={{ mb: 1 }}>Waiver {w.status}: {w.reason} (expires {w.expiry_date})</Alert>)}
           <Divider sx={{ my: 2 }} />
           {f.review_decision && <Alert severity="success" sx={{ mb: 2 }}>Reviewed: {f.review_decision}. {f.architect_comment}</Alert>}
-          {can('finding:review') && (
+          {locked && <Alert severity="info" sx={{ mb: 2 }}>Read only: {locked}.</Alert>}
+          {!locked && can('finding:review') && (
             <Box>
               <Typography variant="h6">Architect review</Typography>
               <ErrorAlert error={review.error} />
@@ -242,10 +251,10 @@ function FindingDrawer({ id, model, onClose }: { id?: string; model?: Evaluation
               </Stack>
             </Box>
           )}
-          {can('waiver:request') && ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (
+          {!locked && can('waiver:request') && ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (
             <Button sx={{ mt: 2 }} onClick={() => setWaiver(true)}>Request waiver</Button>
           )}
-          <WaiverDialog open={waiver} findingId={f.id} onClose={() => setWaiver(false)} />
+          <WaiverDialog open={waiver} findingId={f.id} subject={`${f.finding_ref}: ${f.title}`} onClose={() => setWaiver(false)} />
         </Box>
       )}
     </Drawer>
@@ -259,21 +268,21 @@ const waiverSchema = z.object({
   compensating_controls: z.string(),
 });
 
-function WaiverDialog({ open, findingId, onClose }: { open: boolean; findingId: string; onClose: () => void }) {
+function WaiverDialog({ open, findingId, subject, onClose }: { open: boolean; findingId: string; subject: string; onClose: () => void }) {
   const qc = useQueryClient();
   const [error, setError] = useState<unknown>(null);
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof waiverSchema>>({
     resolver: zodResolver(waiverSchema), defaultValues: { reason: '', owner: '', expiry_date: '', compensating_controls: '' },
   });
   const submit = handleSubmit(async (v) => {
-    try { await api.post('/waivers', { ...v, finding_id: findingId }); qc.invalidateQueries({ queryKey: ['finding', findingId] }); onClose(); } catch (e) { setError(e); }
+    try { await api.post('/waivers', { ...v, finding_id: findingId }); qc.invalidateQueries({ queryKey: ['finding', findingId] }); qc.invalidateQueries({ queryKey: ['evaluation'] }); onClose(); } catch (e) { setError(e); }
   });
   const f = (name: keyof z.infer<typeof waiverSchema>, label: string, extra: Record<string, unknown> = {}) => (
     <Controller name={name} control={control} render={({ field }) => <TextField {...field} {...extra} fullWidth label={label} error={!!errors[name]} helperText={errors[name]?.message} sx={{ mt: 2 }} />} />
   );
   return (
     <Dialog open={open} onClose={onClose} fullWidth>
-      <DialogTitle>Request waiver</DialogTitle>
+      <DialogTitle>Request waiver for {subject}</DialogTitle>
       <DialogContent>
         <ErrorAlert error={error} />
         {f('reason', 'Business justification', { multiline: true, minRows: 3 })}
@@ -326,18 +335,59 @@ function Agents({ ev }: { ev: Evaluation }) {
   );
 }
 
+function Clarifications({ ev, m }: { ev: Evaluation; m: NonNullable<Evaluation['canonical_model']> }) {
+  const qc = useQueryClient();
+  const { data: arch } = useArchitecture(ev.architecture_id);
+  const answers = (arch as { clarification_answers?: Record<string, { answer: string; answered_at?: string }> } | undefined)?.clarification_answers ?? {};
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [error, setError] = useState<unknown>(null);
+  const resolved = m.resolved_clarifications ?? [];
+  const keyOf = (ref: string) => (m.components.find((c) => c.id === ref)?.name ?? ref).trim();
+  const save = async (ref: string) => {
+    try {
+      await api.put(`/architectures/${ev.architecture_id}/clarifications`, { element: keyOf(ref), answer: draft[ref] ?? answers[keyOf(ref).toLowerCase()]?.answer ?? '' });
+      setError(null);
+      qc.invalidateQueries();
+    } catch (e) { setError(e); }
+  };
+  return (
+    <Section title={`Clarifications needed (${m.clarifications.length})`}>
+      {m.clarifications.map((c, i) => {
+        const saved = answers[keyOf(c.element_ref).toLowerCase()];
+        return (
+          <Alert key={i} severity={saved ? 'success' : 'warning'} sx={{ mb: 1 }}>
+            <Typography variant="body2">{c.question}</Typography>
+            {saved && <Typography variant="caption" display="block">Answered: {saved.answer}. {saved.answered_at && ev.started_at && Date.parse(saved.answered_at) < Date.parse(ev.started_at) ? 'This run used the answer; the question above says what is still missing.' : 'Re-run the evaluation to apply it.'}</Typography>}
+            <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
+              <TextField size="small" label="Technology and role" value={draft[c.element_ref] ?? saved?.answer ?? ''} onChange={(e) => setDraft({ ...draft, [c.element_ref]: e.target.value })} sx={{ minWidth: 280 }} />
+              <Button size="small" variant="outlined" onClick={() => save(c.element_ref)}>Save answer</Button>
+            </Stack>
+          </Alert>
+        );
+      })}
+      {error != null && <Alert severity="error">{errorMessage(error)}</Alert>}
+      {!m.clarifications.length && (
+        <Typography variant="body2" color="text.secondary">{resolved.length ? 'No open questions.' : 'None. Every element was classified and connected.'}</Typography>
+      )}
+      {resolved.map((r, i) => (
+        <Alert key={`resolved-${i}`} severity="info" sx={{ mt: 1 }}>
+          <Typography variant="body2">This run used the saved answer for {keyOf(r.element_ref)}: {r.outcome}.</Typography>
+          <Typography variant="caption" display="block">Answer: {r.answer}</Typography>
+        </Alert>
+      ))}
+    </Section>
+  );
+}
+
 function Model({ ev }: { ev: Evaluation }) {
   const m = ev.canonical_model;
   const { data } = useFindings(ev.id, { page: 1, page_size: 100 });
-  const hot = (data?.items ?? [])
-    .filter((f) => ['non_compliant', 'partially_compliant'].includes(f.evaluation_status) && (f.severity === 'critical' || f.is_mandatory || f.evaluation_method === 'graph'))
-    .flatMap((f) => f.component_keys);
   if (!m) return <Alert severity="info">No model extracted.</Alert>;
   return (
     <Grid container spacing={2}>
       <Grid size={12}>
         <Section title={`Canonical model · ${m.components.length} components · ${m.connections.length} connections · extraction confidence ${Math.round(m.extraction_confidence * 100)}%`}>
-          <ArchitectureGraph model={m} highlight={hot} />
+          <ArchitectureGraph model={m} findings={data?.items ?? []} />
         </Section>
       </Grid>
       <Grid size={{ xs: 12, lg: 8 }}>
@@ -358,10 +408,7 @@ function Model({ ev }: { ev: Evaluation }) {
           <Section title="Zones and trust boundaries">
             {[...m.deployment_zones, ...m.trust_boundaries].map((b) => <Typography key={b.id} variant="body2">{b.name} ({humanize(b.kind)}): {b.component_ids.length} components</Typography>)}
           </Section>
-          <Section title={`Clarifications needed (${m.clarifications.length})`}>
-            {m.clarifications.map((c, i) => <Alert key={i} severity="warning" sx={{ mb: 1 }}>{c.question}</Alert>)}
-            {!m.clarifications.length && <Typography variant="body2" color="text.secondary">None. Every element was classified.</Typography>}
-          </Section>
+          <Clarifications ev={ev} m={m} />
           {ev.graph_stats && <Section title="Graph statistics"><Box component="pre" sx={{ m: 0, fontSize: 12 }}>{JSON.stringify(ev.graph_stats, null, 2)}</Box></Section>}
         </Stack>
       </Grid>
@@ -383,14 +430,16 @@ function Decision({ ev }: { ev: Evaluation }) {
   const { control, handleSubmit, formState: { errors } } = useForm<z.infer<typeof decisionSchema>>({ resolver: zodResolver(decisionSchema), defaultValues: { decision: 'approved_with_conditions', comments: '', conditions: '' } });
   if (!can('approval:decide')) return <Alert severity="info">Only ARB reviewers can record a decision. Sign in as the ARB reviewer demo user.</Alert>;
   if (user?.email && [ev.created_by, ev.architecture_created_by].includes(user.email)) return <Alert severity="warning">You submitted this architecture or started this evaluation, so you cannot record its ARB decision (segregation of duties).</Alert>;
+  if (done && !['deferred', 'escalated'].includes(done)) return <Alert severity="success">Decision recorded: {humanize(done)}. This evaluation is now final; re-evaluate the architecture to reconsider it.</Alert>;
   const final = ev.approvals?.find((a) => !['deferred', 'escalated'].includes(a.decision));
-  if (final && !done) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
+  if (final) return <Alert severity="info">This evaluation has a final ARB decision ({humanize(final.decision)}). Re-evaluate the architecture to reconsider it.</Alert>;
   if (ev.superseded_by) return <Alert severity="info">A newer evaluation exists. Record the ARB decision on the latest run.</Alert>;
   async function send(v: z.infer<typeof decisionSchema>) {
     try {
       await api.post(`/evaluations/${ev.id}/approvals`, { decision: v.decision, comments: v.comments, conditions: v.conditions.split('\n').map((c) => c.trim()).filter(Boolean) });
       setError(null);
       setDone(v.decision);
+      qc.removeQueries({ queryKey: ['finding'] });
       qc.invalidateQueries();
     } catch (e) { setError(e); }
     setConfirm(null);

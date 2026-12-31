@@ -2,6 +2,8 @@
 
 import io
 import json
+import re
+from xml.sax.saxutils import escape
 
 from jinja2 import Environment, select_autoescape
 from sqlalchemy import select
@@ -33,11 +35,51 @@ def _text(item) -> str:
         if isinstance(item.get("elements"), list):
             return ", ".join(str(e.get("name") or e.get("component_id")) for e in item["elements"] if isinstance(e, dict))
         head = item.get("excerpt") or item.get("reference") or item.get("name") or item.get("id") or ""
-        loc = item.get("location")
-        return f"{head} ({_text(loc)})" if loc else str(head)
+        loc = _text(item.get("location"))
+        return f"{head} ({loc})" if loc else str(head)
     if isinstance(item, list | tuple):
         return "; ".join(t for t in (_text(i) for i in item) if t)
     return str(item)
+
+
+def _ref_cell(ref: str) -> str:
+    """EVAL-20261231-8DCE8D-NFR-R02 shows as NFR-R02: the report header already names the evaluation, and the full ID never fits the column."""
+    parts = ref.split("-")
+    return escape(ref) if len(parts) < 4 else escape("-".join(parts[-2:]))
+
+
+def _component_names(keys: list | None, report: dict) -> str:
+    """COMP-008 reads as the component's name, with the ID kept for traceability."""
+    comps = {c.get("id"): c.get("name") for c in ((report.get("canonical_model") or {}).get("components") or []) if isinstance(c, dict)}
+    return ", ".join(f"{comps[k]} ({k})" if comps.get(k) else str(k) for k in keys or [])
+
+
+def _cites_other_standard(e, standard_id: str | None) -> bool:
+    """A partial-evidence finding should not print another standard's text as its own evidence."""
+    ref = str(e.get("reference") or "") if isinstance(e, dict) else ""
+    m = re.match(r"([A-Z]{2,6}-\d{2,4})\b", ref)
+    return bool(m) and m.group(1) != standard_id and not ref.startswith("COMP-")
+
+
+def _pdf_evidence(f: dict, report: dict | None = None, full: bool = False) -> str:
+    """At most two short evidence lines, preferring the finding's own standard and skipping text that repeats the finding."""
+    items = f.get("evidence") or []
+    items = items if isinstance(items, list) else [items]
+    own = [e for e in items if isinstance(e, dict) and f.get("standard_id") and str(e.get("reference") or "").startswith(f["standard_id"])]
+    repeats = {(f.get("description") or "").strip(), (f.get("title") or "").strip()}
+    out: list[str] = []
+    found = [e for e in items if e not in own and not _cites_other_standard(e, f.get("standard_id"))]
+    comps = [e for e in found if isinstance(e, dict) and re.fullmatch(r"COMP-\d+", str(e.get("reference") or "")) and not e.get("excerpt")]
+    found = [e for e in found if e not in comps]
+    if comps:
+        found.append("Components: " + _component_names([e["reference"] for e in comps], report or {}))
+    for e in [*found, *own]:
+        t = _text(e).strip()
+        if t and t not in repeats and t not in out:
+            out.append(t if full or len(t) <= 180 else t[:177] + "…")
+        if len(out) == 2 and not full:
+            break
+    return "; ".join(out)
 
 
 def _outcome(ev: dict) -> str:
@@ -85,6 +127,8 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
     approvals = (await db.execute(select(Approval).where(Approval.evaluation_id == ev.id))).scalars().all()
     waivers = (await db.execute(select(Waiver).where(Waiver.evaluation_id == ev.id))).scalars().all()
     a = ev.architecture
+    decided = sorted(approvals, key=lambda x: x.created_date)
+    run_status = decided[-1].decision if decided else ("pending_review" if ev.status == "completed" else ev.status)
     return {
         "report_type": "Architecture Evaluation Report",
         "demo_data": ev.is_demo,
@@ -96,7 +140,8 @@ async def build_report(db: AsyncSession, evaluation_id: str) -> dict:
             "environment": a.environment,
             "business_owner": a.business_owner,
             "solution_architect": a.solution_architect,
-            "status": a.status,
+            "status": run_status,
+            "latest_status": a.status,
         },
         "evaluation": S.evaluation(ev),
         "executive_summary": (ev.scoring_explanation or {}).get("summary", ""),
@@ -133,7 +178,7 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 {% for s in r.scores %}<tr><td>{{ s.domain }}</td><td>{{ (s.weight*100)|round(0) }}%</td><td>{{ s.score }}</td><td>{{ s.status }}</td><td>{{ s.explanation }}</td></tr>{% endfor %}</table>
 <h2>Compliance gaps</h2><table><tr><th>ID</th><th>Severity</th><th>Domain</th><th>Title</th><th>Status</th><th>Recommendation</th><th>Evidence</th></tr>
 {% for f in r.gaps %}<tr><td>{{ f.finding_ref }}</td><td class="{{ f.severity }}">{{ f.severity }}</td><td>{{ f.domain }}</td><td>{{ f.title }}<br><small>{{ f.description }}</small></td>
-<td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence|map(attribute='reference')|join(', ') }}</small></td></tr>{% endfor %}</table>
+<td>{{ f.evaluation_status }}</td><td>{{ f.recommendations|map(attribute='text')|join('; ') }}</td><td><small>{{ f.evidence_display }}</small></td></tr>{% endfor %}</table>
 <h2>Traceability manifest</h2>{% set m = r.traceability_manifest %}{% if m %}
 <p>Evaluated on {{ m.evaluated_on }} · Template: {% if m.template %}{{ m.template.name }} ({{ m.template.code }}) v{{ m.template.version }}, effective {{ m.template.effective_from }}{% else %}{{ m.template_status }}{% endif %}</p>
 <table><tr><th>Standard</th><th>Name</th><th>Domain</th><th>Version applied</th><th>Effective</th><th>Status</th></tr>
@@ -148,12 +193,19 @@ td,th{border:1px solid #ddd;padding:6px;font-size:13px;text-align:left}th{backgr
 <h3>Finding reviews</h3><table><tr><th>Finding</th><th>Decision</th><th>Severity</th><th>Status</th><th>Remediation</th><th>Owner</th><th>Comment</th></tr>
 {% for f in r.reviewed_findings %}<tr><td>{{ f.finding_ref }} {{ f.title }}</td><td>{{ f.review_decision }}</td><td>{{ f.severity }}</td><td>{{ f.evaluation_status }}</td><td>{{ f.remediation_status }}</td><td>{{ f.assigned_owner or '' }}</td><td>{{ f.architect_comment or '' }}</td></tr>{% else %}<tr><td colspan="7">No findings reviewed yet.</td></tr>{% endfor %}</table>
 <h2>Evidence</h2><table><tr><th>Finding</th><th>Evidence</th></tr>
-{% for f in r.findings %}{% for e in f.evidence %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
+{% for f in r.findings %}{% for e in f.evidence_items %}<tr><td>{{ f.finding_ref }}</td><td>{{ e.type }} · {{ e.reference }}{% if e.excerpt %}<br><small>{{ e.excerpt }}</small>{% endif %}</td></tr>{% endfor %}{% endfor %}</table>
 {% if r.conflicts %}<h2>Agent conflicts</h2><ul>{% for c in r.conflicts %}<li>{{ c.standard_id }}: {{ c.agents|join(' vs ') }} ({{ c.statuses|join(' / ') }}) – {{ c.resolution }}</li>{% endfor %}</ul>{% endif %}
 </body></html>""")
 
 
 def to_html(report: dict) -> str:
+    for f in report.get("findings") or []:
+        f["evidence_display"] = _pdf_evidence(f, report, full=True)
+        f["evidence_items"] = [
+            {**e, "reference": _component_names([e["reference"]], report)} if str(e.get("reference") or "").startswith("COMP-") else e
+            for e in f.get("evidence") or []
+            if isinstance(e, dict) and not _cites_other_standard(e, f.get("standard_id"))
+        ]
     return HTML.render(r=report)
 
 
@@ -237,8 +289,8 @@ def to_xlsx(report: dict) -> bytes:
                 f["is_mandatory"],
                 f["confidence"],
                 "; ".join(r["text"] for r in f.get("recommendations", [])),
-                _text(f.get("evidence")),
-                _text(f.get("diagram_reference")) or ", ".join(f.get("component_keys") or []),
+                _pdf_evidence(f, report, full=True),
+                _text(f.get("diagram_reference")) or _component_names(f.get("component_keys"), report),
                 f["assigned_owner"],
                 f["remediation_status"],
             ]
@@ -337,15 +389,20 @@ def to_pdf(report: dict) -> bytes:
     small = styles["BodyText"].clone("small", fontSize=7.5, leading=9)
     gaps = [
         [
-            Paragraph(escape(f["finding_ref"]), small),
+            Paragraph(_ref_cell(f["finding_ref"]), small),
             Paragraph(_label(f["severity"]), small),
             Paragraph(f"<b>{escape(f['title'])}</b><br/>{escape(f.get('description') or '')}", small),
             Paragraph(
-                escape(_text(f.get("evidence")) or "–")
+                escape(_pdf_evidence(f, report) or "–")
                 + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
                 small,
             ),
-            Paragraph(escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-"), small),
+            Paragraph(
+                escape("; ".join(r["text"] for r in f.get("recommendations", [])) or "-")
+                + f"<br/><i>Owner: {escape(f.get('assigned_owner') or 'unassigned')} · {escape(_label(f.get('remediation_status') or 'open'))}</i>"
+                + (f"<br/>Architect: {escape(f['architect_comment'])}" if f.get("architect_comment") else ""),
+                small,
+            ),
         ]
         for f in report["gaps"]
     ]
@@ -377,7 +434,15 @@ def to_pdf(report: dict) -> bytes:
     if m.get("standards"):
         mt = Table(
             [["Standard", "Version", "Effective", "Status"]]
-            + [[st["standard_id"], st.get("version") or "–", st.get("effective_date") or "–", _label(st["status"])] for st in m["standards"]],
+            + [
+                [
+                    st["standard_id"],
+                    st.get("version") or "–",
+                    st.get("effective_date") or "–",
+                    Paragraph(escape(_label(st["status"])), styles["Normal"].clone("manifest_status", fontSize=8, leading=10)),
+                ]
+                for st in m["standards"]
+            ],
             colWidths=[200, 80, 100, 135],
             repeatRows=1,
         )
@@ -396,12 +461,27 @@ def to_pdf(report: dict) -> bytes:
     for w in report.get("waivers", []):
         story.append(
             Paragraph(
-                f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
-                f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})",
+                escape(
+                    f"Waiver {w['status']} for {w.get('finding_ref')}: {w['reason']}. Owner {w.get('owner') or '–'}, expires {w.get('expiry_date') or '–'}; "
+                    f"compensating controls: {w.get('compensating_controls') or 'none'} (requested by {w.get('created_by')}, decided by {w.get('approved_by') or '–'}"
+                    f"{': ' + w['decision_comment'] if w.get('decision_comment') else ''})"
+                ),
                 styles["Normal"],
             )
         )
     if not report.get("waivers"):
         story.append(Paragraph("No waivers requested.", styles["Normal"]))
+    if report.get("reviewed_findings"):
+        story.append(Paragraph("Human reviews", styles["Heading2"]))
+        for f in report["reviewed_findings"]:
+            story.append(
+                Paragraph(
+                    escape(
+                        f"{f['finding_ref']} {f['title']}: {_label(f['review_decision'])}, {_label(f.get('remediation_status') or 'open')}"
+                        + (f" – {f['architect_comment']}" if f.get("architect_comment") else "")
+                    ),
+                    styles["Normal"],
+                )
+            )
     doc.build(story)
     return buf.getvalue()

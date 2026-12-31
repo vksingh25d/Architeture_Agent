@@ -1,7 +1,8 @@
 import asyncio
 import json
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
@@ -36,17 +37,74 @@ async def start_evaluation(
     return S.evaluation(ev)
 
 
+async def _current_run_ids(db: AsyncSession) -> list[str]:
+    """The latest completed run of each live architecture: what the dashboard counts."""
+    done = (
+        await db.execute(
+            select(Evaluation.id, Evaluation.architecture_id, Evaluation.completed_at)
+            .join(Architecture, Architecture.id == Evaluation.architecture_id)
+            .where(Evaluation.status == "completed", Architecture.is_deleted.is_(False))
+        )
+    ).all()
+    return list({r.architecture_id: r.id for r in sorted(done, key=lambda r: str(r.completed_at or ""))}.values())
+
+
 @router.get("/evaluations")
 async def list_evaluations(
     params: PageParams = Depends(page_params),
     status: str | None = None,
     architecture_id: str | None = None,
+    outcome: str | None = None,
+    gap: str | None = Query(None, max_length=300),
+    gap_domain: str | None = Query(None, max_length=60),
+    score_domain: str | None = Query(None, max_length=60),
+    month: str | None = Query(None, pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    risk: str | None = Query(None, pattern="^(critical|high|medium|low)$"),
+    business_domain: str | None = Query(None, max_length=120),
     db: AsyncSession = Depends(get_db),
     _: Principal = Depends(require("architecture:read")),
 ):
     stmt = select(Evaluation)
     if status:
         stmt = stmt.where(Evaluation.status == status)
+    if outcome:
+        stmt = stmt.where(Evaluation.outcome == outcome)
+    if gap or gap_domain:
+        open_gaps = select(Finding.evaluation_id).where(
+            Finding.evaluation_status.in_(("non_compliant", "partially_compliant")), Finding.remediation_status.notin_(("waived", "resolved"))
+        )
+        if gap:
+            open_gaps = open_gaps.where(Finding.title == gap)
+        if gap_domain:
+            open_gaps = open_gaps.where(Finding.domain == gap_domain)
+        stmt = stmt.where(Evaluation.id.in_(open_gaps))
+    if business_domain:
+        stmt = stmt.where(Evaluation.architecture_id.in_(select(Architecture.id).where(Architecture.domain == business_domain)))
+    if gap:
+        stmt = stmt.where(Evaluation.id.in_(await _current_run_ids(db)))
+    if score_domain:
+        assessed = select(EvaluationScore.evaluation_id).where(EvaluationScore.domain == score_domain, EvaluationScore.status != "not_assessed")
+        stmt = stmt.where(Evaluation.id.in_(assessed), Evaluation.id.in_(await _current_run_ids(db)))
+    if risk:
+        done = (
+            await db.execute(
+                select(Evaluation.id, Evaluation.architecture_id, Evaluation.completed_at)
+                .join(Architecture, Architecture.id == Evaluation.architecture_id)
+                .where(Evaluation.status == "completed", Architecture.is_deleted.is_(False))
+            )
+        ).all()
+        latest = {r.architecture_id: r.id for r in sorted(done, key=lambda r: str(r.completed_at or ""))}
+        open_risks = select(Finding.evaluation_id).where(
+            Finding.evaluation_id.in_(list(latest.values())),
+            Finding.severity == risk,
+            Finding.evaluation_status.in_(("non_compliant", "partially_compliant")),
+            Finding.remediation_status.notin_(("waived", "resolved")),
+        )
+        stmt = stmt.where(Evaluation.id.in_(open_risks))
+    if month:
+        y, m = (int(x) for x in month.split("-"))
+        start = datetime(y, m, 1, tzinfo=UTC)
+        stmt = stmt.where(Evaluation.completed_at >= start, Evaluation.completed_at < datetime(y + m // 12, m % 12 + 1, 1, tzinfo=UTC))
     if architecture_id:
         stmt = stmt.where(Evaluation.architecture_id == architecture_id)
     if not params.sort:
@@ -56,6 +114,8 @@ async def list_evaluations(
 
 @router.get("/evaluations/{evaluation_id}")
 async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
+    from app.api.v1.governance import lock_reason
+
     ev = await svc.get_or_404(db, evaluation_id)
     scores = (await db.execute(select(EvaluationScore).where(EvaluationScore.evaluation_id == ev.id))).scalars().all()
     execs = (await db.execute(select(AgentExecution).where(AgentExecution.evaluation_id == ev.id))).scalars().all()
@@ -97,6 +157,7 @@ async def get_evaluation(evaluation_id: str, db: AsyncSession = Depends(get_db),
         "graph_stats": graph_stats,
         "approvals": [S.approval(x) for x in approvals],
         "open_blocking_findings": [f.finding_ref for f in blockers],
+        "locked_reason": (lock[0] if (lock := await lock_reason(db, ev.id)) else None),
         "superseded_by": latest.reference if superseded else None,
         "superseded_by_id": latest.id if superseded else None,
         "architecture_created_by": ev.architecture.created_by,

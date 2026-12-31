@@ -1,13 +1,15 @@
-import { Box, Card, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField } from '@mui/material';
+import { Box, Card, Chip, MenuItem, Stack, Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow, TextField } from '@mui/material';
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useEvaluations } from '../api/hooks';
 import { DemoChip, ErrorAlert, Loading, PageHeader, StatusChip, fmtDate } from '../components/common';
 
 export default function EvaluationsPage() {
   const [page, setPage] = useState(0);
   const [status, setStatus] = useState('');
-  const { data, isLoading, error } = useEvaluations({ page: page + 1, page_size: 20, status });
+  const [params, setParams] = useSearchParams();
+  const drill = Object.fromEntries(['outcome', 'gap', 'gap_domain', 'score_domain', 'month', 'risk', 'business_domain'].flatMap((k) => (params.get(k) ? [[k, params.get(k) as string]] : [])));
+  const { data, isLoading, error } = useEvaluations({ page: page + 1, page_size: 20, status, ...drill });
   const nav = useNavigate();
   return (
     <Box>
@@ -18,12 +20,17 @@ export default function EvaluationsPage() {
             {['queued', 'running', 'completed', 'failed', 'cancelled'].map((s) => <MenuItem key={s} value={s}>{s}</MenuItem>)}
           </TextField>
         } />
+      {Object.keys(drill).length > 0 && (
+        <Stack direction="row" sx={{ gap: 1, mb: 2, flexWrap: 'wrap' }}>
+          {Object.entries(drill).map(([k, v]) => <Chip key={k} label={`${k.replace('_', ' ')}: ${v.replace(/_/g, ' ')}`} onDelete={() => { params.delete(k); setParams(params); setPage(0); }} />)}
+        </Stack>
+      )}
       {isLoading && <Loading />}
       <ErrorAlert error={error} />
       <Card>
         <TableContainer>
           <Table aria-label="Evaluations">
-            <TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Architecture</TableCell><TableCell>Status</TableCell><TableCell align="right">Score</TableCell><TableCell>Outcome</TableCell><TableCell>Started</TableCell><TableCell align="right">Duration</TableCell></TableRow></TableHead>
+            <TableHead><TableRow><TableCell>Reference</TableCell><TableCell>Architecture</TableCell><TableCell>Status</TableCell><TableCell align="right">Overall score</TableCell><TableCell>Outcome</TableCell><TableCell>Started</TableCell><TableCell align="right">Duration</TableCell></TableRow></TableHead>
             <TableBody>
               {data?.items.map((e) => (
                 <TableRow key={e.id} hover onClick={() => nav(`/evaluations/${e.id}`)} sx={{ cursor: 'pointer' }}>

@@ -11,7 +11,7 @@ from app.document_processing.extractor import detect_format
 from app.evaluation.rules import RULES
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage, sha256
-from app.knowledge_base.index import get_index
+from app.knowledge_base.index import SEARCHABLE, LocalHybridIndex, get_index
 from app.models.entities import (
     Architecture,
     ArchitectureDocument,
@@ -176,6 +176,10 @@ async def index_standards(db: AsyncSession) -> int:
     count = 0
     for std in (await db.execute(select(Standard).where(Standard.is_deleted.is_(False)))).scalars():
         for v in std.versions:
+            if isinstance(index, LocalHybridIndex) and v.approval_status != SEARCHABLE and v.chunk_count:
+                count += v.chunk_count
+                continue
+            await db.refresh(v, attribute_names=["content"])
             v.chunk_count = index.upsert_standard(std.standard_id, std.name, std.domain, v.version, v.effective_date, v.approval_status, v.content)
             count += v.chunk_count
     await db.commit()

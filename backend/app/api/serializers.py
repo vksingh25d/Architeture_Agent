@@ -42,6 +42,7 @@ def architecture(a: Architecture) -> dict:
     return {
         "id": a.id,
         "reference": a.reference,
+        "clarification_answers": a.clarification_answers or {},
         "name": a.name,
         "description": a.description,
         "domain": a.domain,
@@ -106,8 +107,8 @@ def score(s: EvaluationScore) -> dict:
         "status": s.status,
         "controls_evaluated": s.controls_evaluated,
         "controls_passed": s.controls_passed,
-        "evidence_coverage": s.evidence_coverage,
-        "agent_confidence": s.agent_confidence,
+        "evidence_coverage": None if s.status == "not_assessed" else s.evidence_coverage,
+        "agent_confidence": None if s.status == "not_assessed" else s.agent_confidence,
         "explanation": s.explanation,
     }
 
@@ -239,7 +240,7 @@ def template(t: ArchitectureTemplate) -> dict:
     }
 
 
-def standard(s: Standard, with_content: bool = False) -> dict:
+def standard(s: Standard) -> dict:
     cur = current_standard_version(s.versions)
     today = date.today()
     out = {
@@ -272,11 +273,9 @@ def standard(s: Standard, with_content: bool = False) -> dict:
                 else "scheduled"
                 if v.approval_status == "approved" and v.effective_date > today
                 else v.approval_status,
-                **({"content": v.content} if with_content else {}),
             }
             for v in sorted(s.versions, key=lambda v: version_key(v.version))
         ],
-        **({"current_content": cur.content if cur else (s.versions[-1].content if s.versions else "")} if with_content else {}),
     }
     return out
 

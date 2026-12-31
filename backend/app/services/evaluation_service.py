@@ -1,6 +1,7 @@
 """Evaluation lifecycle: create (idempotent), extract, orchestrate agents, persist findings/scores, retry and cancel."""
 
 import asyncio
+import re
 import secrets
 from datetime import date
 
@@ -13,7 +14,7 @@ from app.core.database import SessionLocal
 from app.core.errors import ConflictError, NotFoundError
 from app.core.logging import get_logger, log_event
 from app.core.versioning import current_standard_version, effective_template_version
-from app.document_processing.extractor import extract_raw, flag_missing_connections, merge, normalize
+from app.document_processing.extractor import apply_answers, extract_raw, flag_missing_connections, merge, normalize
 from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.storage import get_storage
 from app.models.base import utcnow
@@ -114,7 +115,7 @@ async def extract_model(db: AsyncSession, architecture: Architecture) -> Canonic
             doc.extraction_status = f"failed: {type(exc).__name__}"
     if not models:
         return CanonicalArchitecture(architecture_id=architecture.reference)
-    return merge(models, architecture.reference)
+    return apply_answers(merge(models, architecture.reference), architecture.clarification_answers or {})
 
 
 async def process_evaluation(evaluation_id: str) -> None:
@@ -131,7 +132,7 @@ async def process_evaluation(evaluation_id: str) -> None:
         await db.commit()
         try:
             model = await extract_model(db, arch)
-            flag_missing_connections(model)
+            flag_missing_connections(model, arch.clarification_answers or {})
             if not model.components:
                 raise ValueError(
                     "No architecture components could be extracted from the uploaded documents, so the architecture cannot be scored. "
@@ -175,11 +176,14 @@ async def process_evaluation(evaluation_id: str) -> None:
             await db.commit()
 
             tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
+            if tv and tv.scoring_weights:
+                weights = {k.lower(): float(v) for k, v in tv.scoring_weights.items() if k.lower() in DEFAULT_WEIGHTS} or weights
             context = {
                 "template_version": {
                     "version": tv.version,
                     "required_components": tv.required_components,
                     "mandatory_views": tv.mandatory_views,
+                    "expected_relationships": tv.expected_relationships,
                     "required_metadata": tv.required_metadata,
                 }
                 if tv
@@ -212,7 +216,8 @@ async def process_evaluation(evaluation_id: str) -> None:
 
             tmpl_v = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
             scope = list(dict.fromkeys([*(arch.applicable_standards or []), *(tmpl_v.applicable_standards if tmpl_v else [])]))
-            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress)
+            std_settings = {s.standard_id: (s.severity, s.classification) for s in (await db.execute(select(Standard))).scalars()}
+            state = await run_evaluation(model, arch.architecture_type, enabled, scope, weights, context, progress, std_settings)
             await db.refresh(ev, attribute_names=["status"])
             if ev.status == "cancelled":
                 raise EvaluationCancelled
@@ -288,29 +293,40 @@ async def _record_agent(db: AsyncSession, evaluation_id: str, update: dict) -> N
         }
 
 
+_STD_REF = re.compile(r"^([A-Z]{2,6}-\d{2,4})\b")
+
+
 async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
     """Exact template and standard versions this evaluation applied, for traceability."""
     tv = await db.get(TemplateVersion, ev.template_version_id) if ev.template_version_id else None
     tmpl = await db.get(ArchitectureTemplate, tv.template_id) if tv else None
     in_scope = list(state["plan"].standards_in_scope)
     cited: dict[str, int] = {}
+    mentioned: set[str] = set()
     for r in state["results"]:
         for f in r.findings:
             if f.standard_id:
                 cited[f.standard_id] = cited.get(f.standard_id, 0) + 1
-    ids = list(dict.fromkeys(in_scope + sorted(cited)))
+            for e in getattr(f, "evidence", None) or []:
+                ref = e.get("reference") if isinstance(e, dict) else getattr(e, "reference", None)
+                if (m := _STD_REF.match(str(ref or ""))) and m.group(1) != f.standard_id:
+                    mentioned.add(m.group(1))
+    ids = list(dict.fromkeys(in_scope + sorted(cited) + sorted(mentioned)))
     stds = {s.standard_id: s for s in (await db.execute(select(Standard).where(Standard.standard_id.in_(ids)))).scalars()}
+    ids = [i for i in ids if i in stds or i in cited or i in in_scope]
     rows = []
     for sid in ids:
         s = stds.get(sid)
         cur = current_standard_version(s.versions) if s else None
+        latest = cur or (max(s.versions, key=lambda v: (v.effective_date or date.min, v.version)) if s and s.versions else None)
         rows.append(
             {
                 "standard_id": sid,
                 "name": s.name if s else None,
                 "domain": s.domain if s else None,
-                "version": cur.version if cur else None,
-                "effective_date": cur.effective_date.isoformat() if cur else None,
+                "version": latest.version if latest else None,
+                "effective_date": latest.effective_date.isoformat() if latest and latest.effective_date else None,
+                "version_state": "current" if cur else (latest.approval_status if latest else None),
                 "in_scope": sid in in_scope,
                 "findings": cited.get(sid, 0),
                 "status": (
@@ -320,6 +336,11 @@ async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
                 ),
             }
         )
+    for row in rows:
+        if row["standard_id"] in mentioned and row["standard_id"] not in cited:
+            row["status"] = "cited in finding evidence"
+        if row["version_state"] not in (None, "current"):
+            row["status"] += f"; version {row['version']} is {row['version_state']}, no current version"
     return {
         "evaluated_on": date.today().isoformat(),
         "template": {"code": tmpl.code, "name": tmpl.name, "version": tv.version, "effective_from": tv.effective_from.isoformat()} if tv and tmpl else None,
@@ -328,7 +349,22 @@ async def _manifest(db: AsyncSession, ev: Evaluation, state: dict) -> dict:
     }
 
 
+_SEV_ORDER = ("informational", "low", "medium", "high", "critical")
+
+
+def _std_setting(f, stds: dict) -> tuple[str, bool]:
+    """A standard downgraded by its owner (e.g. Optional, Low) caps the rule findings that cite it."""
+    s = stds.get(f.standard_id or "")
+    if s is None:
+        return f.severity, f.is_mandatory
+    sev = f.severity
+    if s.severity in _SEV_ORDER and f.severity in _SEV_ORDER and _SEV_ORDER.index(s.severity) < _SEV_ORDER.index(f.severity):
+        sev = s.severity
+    return sev, bool(f.is_mandatory and (s.classification or "mandatory") == "mandatory")
+
+
 async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> None:
+    stds = {s.standard_id: s for s in (await db.execute(select(Standard))).scalars()}
     card = state["scorecard"]
     settings = get_settings()
     for r in state["results"]:
@@ -343,10 +379,10 @@ async def _persist_results(db: AsyncSession, ev: Evaluation, state: dict) -> Non
                 domain=f.domain,
                 title=f.title,
                 description=f.description,
-                severity=f.severity,
+                severity=_std_setting(f, stds)[0],
                 evaluation_status=f.status,
                 evaluation_method=f.method,
-                is_mandatory=f.is_mandatory,
+                is_mandatory=_std_setting(f, stds)[1],
                 diagram_reference=f.diagram_reference,
                 component_keys=f.component_ids,
                 confidence=f.confidence,

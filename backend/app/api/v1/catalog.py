@@ -3,17 +3,19 @@
 from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api import serializers as S
 from app.core.database import get_db
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError, ValidationFailed
 from app.core.security import Principal, require
-from app.core.versioning import current_standard_version, effective_template_version
+from app.core.versioning import current_standard_version, effective_template_version, version_key
+from app.document_processing.active_content import ScanTooComplex, has_active_content
+from app.evaluation.scoring import DEFAULT_WEIGHTS
 from app.integrations.malware import get_scanner
-from app.knowledge_base.index import get_index
-from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, extract_text
+from app.knowledge_base.index import IndexingFailed, get_index, index_standard
+from app.knowledge_base.ingest import STANDARD_DOMAINS, SUPPORTED_FORMATS, UnreadableDocument, read_standard_document
 from app.models.entities import ArchitectureTemplate, EvaluationAgent, EvaluationRule, Standard, StandardVersion, TemplateVersion
 from app.schemas.api import AgentUpdate, StandardCreate, StandardVersionCreate, TemplateCreate, TemplateVersionCreate
 from app.services.audit import audit
@@ -53,6 +55,15 @@ async def add_template_version(
         raise NotFoundError("Template not found")
     if any(v.version == body.version for v in t.versions):
         raise ConflictError("Version already exists; template versions are immutable")
+    if body.scoring_weights:
+        keys = [str(k).strip().lower() for k in body.scoring_weights]
+        if dups := sorted({k for k in keys if keys.count(k) > 1}):
+            raise ValidationFailed(f"Duplicate scoring weight keys (keys ignore case): {', '.join(dups)}", details={"duplicates": dups})
+        body.scoring_weights = {str(k).strip().lower(): v for k, v in body.scoring_weights.items()}
+    if body.scoring_weights and (unknown := sorted(set(body.scoring_weights) - set(DEFAULT_WEIGHTS))):
+        raise ValidationFailed(f"Unknown scoring weight keys: {', '.join(unknown)}", details={"allowed": sorted(DEFAULT_WEIGHTS)})
+    if body.scoring_weights and any(not 0 <= w <= 1 for w in body.scoring_weights.values()):
+        raise ValidationFailed("Each scoring weight must be between 0 and 1", details={"weights": body.scoring_weights})
     if body.scoring_weights and abs(sum(body.scoring_weights.values()) - 1) > 0.01:
         raise ValidationFailed("Scoring weights must sum to 1.0")
     if body.effective_to and body.effective_to < body.effective_from:
@@ -88,12 +99,20 @@ async def list_standards(domain: str | None = None, db: AsyncSession = Depends(g
     return [S.standard(s) for s in (await db.execute(stmt)).scalars()]
 
 
+CONTENT_PREVIEW_CHARS = 100_000
+
+
 @router.get("/standards/{standard_pk}")
 async def get_standard(standard_pk: str, db: AsyncSession = Depends(get_db), _: Principal = Depends(require("architecture:read"))):
     s = await db.get(Standard, standard_pk)
     if s is None:
         raise NotFoundError("Standard not found")
-    return S.standard(s, with_content=True)
+    shown = current_standard_version(s.versions) or max(s.versions, key=lambda v: version_key(v.version), default=None)
+    preview, length = ("", 0)
+    if shown is not None:
+        text = func.substr(StandardVersion.content, 1, CONTENT_PREVIEW_CHARS)
+        preview, length = (await db.execute(select(text, func.length(StandardVersion.content)).where(StandardVersion.id == shown.id))).one()
+    return {**S.standard(s), "current_content": preview, "current_content_length": length, "current_content_truncated": length > CONTENT_PREVIEW_CHARS}
 
 
 @router.post("/standards", status_code=201)
@@ -117,9 +136,7 @@ async def create_standard(body: StandardCreate, db: AsyncSession = Depends(get_d
     ]
     db.add(s)
     await db.flush()
-    s.versions[0].chunk_count = get_index().upsert_standard(
-        s.standard_id, s.name, s.domain, body.version, body.effective_date, body.approval_status, body.content
-    )
+    s.versions[0].chunk_count = await index_standard(s.standard_id, s.name, s.domain, body.version, body.effective_date, body.approval_status, body.content)
     s.versions[0].indexed = True
     await audit(db, p.email, "standard.created", "standard", s.id, {"standard_id": s.standard_id})
     await db.commit()
@@ -161,6 +178,15 @@ async def upload_standard_document(
     ext = fname.rsplit(".", 1)[-1].lower() if "." in fname else ""
     if ext not in SUPPORTED_FORMATS:
         raise ValidationFailed(f"File type .{ext or '(none)'} is not supported for standards", details={"allowed": list(SUPPORTED_FORMATS)})
+    if ext in ("html", "htm", "xhtml", "md", "markdown"):
+        try:
+            active = await has_active_content(data, markdown=ext in ("md", "markdown"), user=p.email)
+        except ScanTooComplex:
+            raise ValidationFailed("The file is too complex to check for scripts within the time and memory limits; simplify it and upload again") from None
+    if ext in ("html", "htm", "xhtml", "md", "markdown") and active:
+        raise ValidationFailed(
+            "Standards cannot contain scripts, frames, forms, event handlers, meta refresh or javascript:/data: links; remove them and upload again"
+        )
     scan_status, scan_message = await get_scanner().scan(data, fname)
     if scan_status == "infected":
         await audit(db, p.email, "standard.document_rejected", "standard", s.id, {"file_name": fname, "scan_message": scan_message})
@@ -171,12 +197,12 @@ async def upload_standard_document(
     except ValueError:
         raise ValidationFailed("effective_date must be an ISO date (YYYY-MM-DD)") from None
     try:
-        fmt, text = extract_text(file.filename or "upload", data)
+        fmt, text, chunk_count = await read_standard_document(file.filename or "upload", data, p.email)
     except UnreadableDocument as e:
         raise ValidationFailed(str(e)) from None
     if len(text.strip()) < 20:
         raise ValidationFailed("No extractable text in the document")
-    return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt)
+    return await _add_version(db, s, version, text, eff, approval_status, p, file.filename, fmt, chunk_count)
 
 
 def _no_self_approval(approval_status: str) -> None:
@@ -194,8 +220,13 @@ async def approve_standard_version(standard_pk: str, version_id: str, db: AsyncS
         raise ConflictError(f"Version {v.version} is {v.approval_status}, not draft")
     if v.created_by == p.email:
         raise ForbiddenError("A second standards manager must approve this version; authors cannot approve their own")
-    v.approval_status, v.modified_by = "approved", p.email
-    v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content)
+    # Index before changing the row: SQLite rewrites a long version's whole text on update, which locks out readers until the commit.
+    await db.refresh(v, attribute_names=["content"])
+    try:
+        chunk_count = await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "approved", v.content, user=p.email)
+    except IndexingFailed as e:
+        raise ValidationFailed(str(e)) from None
+    v.approval_status, v.modified_by, v.chunk_count = "approved", p.email, chunk_count
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -216,7 +247,8 @@ async def retire_standard_version(standard_pk: str, version_id: str, db: AsyncSe
     if v.approval_status == "retired":
         raise ConflictError(f"Version {v.version} is already retired")
     v.approval_status, v.modified_by = "retired", p.email
-    get_index().upsert_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content)
+    await db.refresh(v, attribute_names=["content"])
+    await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, "retired", v.content, v.chunk_count)
     await db.flush()
     await db.refresh(s, attribute_names=["versions"])
     cur = current_standard_version(s.versions)
@@ -238,6 +270,7 @@ _EDITABLE = {
 }
 
 
+@router.put("/standards/{standard_pk}")
 @router.patch("/standards/{standard_pk}")
 async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depends(get_db), p: Principal = Depends(require("standard:manage"))):
     s = await db.get(Standard, standard_pk)
@@ -256,10 +289,13 @@ async def update_standard(standard_pk: str, body: dict, db: AsyncSession = Depen
     await audit(db, p.email, "standard.updated", "standard", s.id, body)
     await db.commit()
     await db.refresh(s)
+    for v in s.versions:
+        await db.refresh(v, attribute_names=["content"])
+        await index_standard(s.standard_id, s.name, s.domain, v.version, v.effective_date, v.approval_status, v.content, v.chunk_count, p.email)
     return S.standard(s)
 
 
-async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt):
+async def _add_version(db, s: Standard, version, content, effective_date, approval_status, p, file_name, fmt, chunk_count=None):
     if any(v.version == version for v in s.versions):
         raise ConflictError("Version already exists")
     v = StandardVersion(
@@ -273,7 +309,7 @@ async def _add_version(db, s: Standard, version, content, effective_date, approv
         created_by=p.email,
         modified_by=p.email,
     )
-    v.chunk_count = get_index().upsert_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content)
+    v.chunk_count = await index_standard(s.standard_id, s.name, s.domain, version, effective_date, approval_status, content, chunk_count)
     v.indexed = True
     db.add(v)
     await db.flush()
