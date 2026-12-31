@@ -150,7 +150,8 @@ def parse_vsdx(data: bytes) -> RawDiagram:
         diagram.pages = max(1, len(pages))
         connector_labels: dict[str, str] = {}
         seen_ids: set[str] = set()
-        label_ids: dict[tuple[int, str], str] = {}
+        label_ids: dict[str, str] = {}
+        edge_pairs: set[tuple[str, str]] = set()
         alias: dict[str, str] = {}
         for page_no, name in enumerate(pages, start=1):
             root = ET.fromstring(zf.read(name))
@@ -168,7 +169,7 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     connector_labels[element_id] = text
                 elif text and element_id not in seen_ids:
                     seen_ids.add(element_id)
-                    first = label_ids.setdefault((page_no, text.lower()), element_id)
+                    first = label_ids.setdefault(text.lower(), element_id)
                     if first != element_id:
                         alias[element_id] = first
                     else:
@@ -182,16 +183,14 @@ def parse_vsdx(data: bytes) -> RawDiagram:
                     end = connect.get("FromCell")
                     by_connector.setdefault(cid, {})["source" if end == "BeginX" else "target"] = connect.get("ToSheet")
                 for cid, ends in by_connector.items():
-                    if "source" in ends and "target" in ends:
-                        diagram.edges.append(
-                            RawEdge(
-                                f"p{page_no}-c{cid}",
-                                alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}"),
-                                alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}"),
-                                connector_labels.get(f"p{page_no}-s{cid}", ""),
-                                page_no,
-                            )
-                        )
+                    if "source" not in ends or "target" not in ends:
+                        continue
+                    src = alias.get(f"p{page_no}-s{ends['source']}", f"p{page_no}-s{ends['source']}")
+                    dst = alias.get(f"p{page_no}-s{ends['target']}", f"p{page_no}-s{ends['target']}")
+                    if (src, dst) in edge_pairs:
+                        continue
+                    edge_pairs.add((src, dst))
+                    diagram.edges.append(RawEdge(f"p{page_no}-c{cid}", src, dst, connector_labels.get(f"p{page_no}-s{cid}", ""), page_no))
         diagram.shapes = [s for s in diagram.shapes if s.label]
     return diagram
 
@@ -238,6 +237,28 @@ def _svg_distance(pt: tuple[float, float], box: list[float]) -> float:
     return (dx * dx + dy * dy) ** 0.5
 
 
+def _contains(outer: list[float], inner: list[float]) -> bool:
+    return (
+        outer[0] <= inner[0]
+        and outer[1] <= inner[1]
+        and outer[0] + outer[2] >= inner[0] + inner[2]
+        and outer[1] + outer[3] >= inner[1] + inner[3]
+        and outer[2] * outer[3] > inner[2] * inner[3]
+    )
+
+
+def mark_svg_containers(shapes: list[RawShape]) -> None:
+    """A labelled box that encloses other labelled boxes (a VNet, subnet or zone) is a container, not a flow endpoint."""
+    boxed = [s for s in shapes if s.bbox and s.bbox[2] * s.bbox[3] > 0]
+    for s in boxed:
+        s.is_container = any(o is not s and _contains(s.bbox, o.bbox) for o in boxed)
+    for o in boxed:
+        if not o.is_container:
+            parents = [s for s in boxed if s.is_container and _contains(s.bbox, o.bbox)]
+            if parents:
+                o.parent = min(parents, key=lambda s: s.bbox[2] * s.bbox[3]).element_id
+
+
 def parse_svg(data: bytes) -> RawDiagram:
     from app.document_processing.extractor import is_connector_label
 
@@ -263,7 +284,8 @@ def parse_svg(data: bytes) -> RawDiagram:
             inside = [b for b in boxes if b[0] <= x <= b[0] + b[2] and b[1] <= y <= b[1] + b[3]]
             bbox = list(min(inside, key=lambda b: b[2] * b[3]) if inside else (x, y, 0.0, 0.0))
         diagram.shapes.append(RawShape(el.get("id") or f"svg-text-{idx}", label, "", 1, bbox))
-    nodes = [s for s in diagram.shapes if s.bbox and not is_connector_label(s.label)]
+    mark_svg_containers(diagram.shapes)
+    nodes = [s for s in diagram.shapes if s.bbox and not s.is_container and not is_connector_label(s.label)]
     tags = [s for s in diagram.shapes if s.bbox and is_connector_label(s.label)]
     seen: set[tuple[str, str]] = set()
     for el in root.iter():

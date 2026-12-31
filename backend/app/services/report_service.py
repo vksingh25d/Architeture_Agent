@@ -2,6 +2,7 @@
 
 import io
 import json
+from xml.sax.saxutils import escape
 
 from jinja2 import Environment, select_autoescape
 from sqlalchemy import select
@@ -33,11 +34,33 @@ def _text(item) -> str:
         if isinstance(item.get("elements"), list):
             return ", ".join(str(e.get("name") or e.get("component_id")) for e in item["elements"] if isinstance(e, dict))
         head = item.get("excerpt") or item.get("reference") or item.get("name") or item.get("id") or ""
-        loc = item.get("location")
-        return f"{head} ({_text(loc)})" if loc else str(head)
+        loc = _text(item.get("location"))
+        return f"{head} ({loc})" if loc else str(head)
     if isinstance(item, list | tuple):
         return "; ".join(t for t in (_text(i) for i in item) if t)
     return str(item)
+
+
+def _ref_cell(ref: str) -> str:
+    """EVAL-2026-0003-NFR-R02 breaks after the evaluation part instead of mid-string."""
+    parts = ref.split("-")
+    return escape(ref) if len(parts) < 4 else escape("-".join(parts[:-2])) + "-<br/>" + escape("-".join(parts[-2:]))
+
+
+def _pdf_evidence(f: dict) -> str:
+    """At most two short evidence lines, preferring the finding's own standard and skipping text that repeats the finding."""
+    items = f.get("evidence") or []
+    items = items if isinstance(items, list) else [items]
+    own = [e for e in items if isinstance(e, dict) and f.get("standard_id") and str(e.get("reference") or "").startswith(f["standard_id"])]
+    repeats = {(f.get("description") or "").strip(), (f.get("title") or "").strip()}
+    out: list[str] = []
+    for e in own or items:
+        t = _text(e).strip()
+        if t and t not in repeats and t not in out:
+            out.append(t if len(t) <= 180 else t[:177] + "…")
+        if len(out) == 2:
+            break
+    return "; ".join(out)
 
 
 def _outcome(ev: dict) -> str:
@@ -337,11 +360,11 @@ def to_pdf(report: dict) -> bytes:
     small = styles["BodyText"].clone("small", fontSize=7.5, leading=9)
     gaps = [
         [
-            Paragraph(escape(f["finding_ref"]), small),
+            Paragraph(_ref_cell(f["finding_ref"]), small),
             Paragraph(_label(f["severity"]), small),
             Paragraph(f"<b>{escape(f['title'])}</b><br/>{escape(f.get('description') or '')}", small),
             Paragraph(
-                escape(_text(f.get("evidence")) or "–")
+                escape(_pdf_evidence(f) or "–")
                 + (f"<br/><i>Diagram: {escape(_text(f['diagram_reference']))}</i>" if _text(f.get("diagram_reference")) else ""),
                 small,
             ),

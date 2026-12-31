@@ -159,6 +159,7 @@ def merge(models: list[CanonicalArchitecture], architecture_id: str) -> Canonica
         return models[0]
     merged = CanonicalArchitecture(architecture_id=architecture_id, title=next((m.title for m in models if m.title), None))
     name_to_key: dict[str, str] = {}
+    seen_pairs: set[tuple[str, str]] = set()
     for model in models:
         remap: dict[str, str] = {}
         for comp in model.components:
@@ -171,15 +172,27 @@ def merge(models: list[CanonicalArchitecture], architecture_id: str) -> Canonica
             name_to_key[norm] = new_key
             merged.components.append(comp.model_copy(update={"id": new_key}))
         for conn in model.connections:
+            pair = (remap[conn.source], remap[conn.target])
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
             merged.connections.append(
                 conn.model_copy(update={"id": f"CONN-{len(merged.connections) + 1:03d}", "source": remap[conn.source], "target": remap[conn.target]})
             )
         for b in model.trust_boundaries + model.deployment_zones:
             target = merged.trust_boundaries if b.kind == "trust_boundary" else merged.deployment_zones
-            target.append(b.model_copy(update={"component_ids": [remap.get(c, c) for c in b.component_ids]}))
+            ids = [remap.get(c, c) for c in b.component_ids]
+            same = next((x for x in target if x.name.lower() == b.name.lower()), None)
+            if same:
+                same.component_ids += [i for i in ids if i not in same.component_ids]
+            else:
+                target.append(b.model_copy(update={"id": f"BND-{len(merged.trust_boundaries) + len(merged.deployment_zones) + 1:03d}", "component_ids": ids}))
         merged.text_annotations += model.text_annotations
         merged.unknown_elements += model.unknown_elements
-        merged.clarifications += [c.model_copy(update={"element_ref": remap.get(c.element_ref, c.element_ref)}) for c in model.clarifications]
+        asked = {c.question for c in merged.clarifications}
+        merged.clarifications += [
+            c.model_copy(update={"element_ref": remap.get(c.element_ref, c.element_ref)}) for c in model.clarifications if c.question not in asked
+        ]
         merged.extraction_methods += model.extraction_methods
     confs = [c.confidence for c in merged.components]
     merged.extraction_confidence = round(sum(confs) / len(confs), 3) if confs else 0.0
@@ -194,5 +207,17 @@ def flag_missing_connections(model: CanonicalArchitecture) -> None:
                 element_ref=model.components[0].id,
                 question="How do these components connect? No arrows or data flows could be read from the uploaded diagrams.",
                 reason="Connections could not be extracted, so data-flow, dependency and trust-boundary checks have no input",
+            )
+        )
+        return
+    linked = {c.source for c in model.connections} | {c.target for c in model.connections}
+    isolated = [c for c in model.components if c.id not in linked]
+    if model.connections and isolated:
+        names = ", ".join(c.name for c in isolated[:8]) + (" and others" if len(isolated) > 8 else "")
+        model.clarifications.append(
+            Clarification(
+                element_ref=isolated[0].id,
+                question=f"How do {names} connect to the rest of the architecture? No flows to or from them were read.",
+                reason="Isolated components cannot be checked for data-flow, dependency or trust-boundary rules",
             )
         )

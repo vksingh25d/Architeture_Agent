@@ -79,7 +79,15 @@ export default function ArchitectureDetailPage() {
                     <TableRow key={d.id}>
                       <TableCell>{d.file_name}</TableCell><TableCell>{d.file_format}</TableCell><TableCell align="right">{(d.size_bytes / 1024).toFixed(1)} KB</TableCell>
                       <TableCell>{d.version}</TableCell><TableCell><StatusChip status={d.malware_scan_status} /></TableCell><TableCell>{fmtDate(d.uploaded_at)}</TableCell>
-                      <TableCell>{d.malware_scan_status === 'clean' && <Button size="small" onClick={() => downloadDocument(a.id, d.id, d.file_name)}>Download</Button>}</TableCell>
+                      <TableCell>
+                        {d.malware_scan_status === 'clean' && <Button size="small" onClick={() => downloadDocument(a.id, d.id, d.file_name)}>Download</Button>}
+                        {can('architecture:write') && (
+                          <Button size="small" color="error" onClick={async () => {
+                            if (!window.confirm(`Delete ${d.file_name}? Evaluations already run keep their results.`)) return;
+                            try { await api.delete(`/architectures/${a.id}/documents/${d.id}`); setActionError(null); qc.invalidateQueries({ queryKey: ['architecture', id] }); } catch (e) { setActionError(e); }
+                          }}>Delete</Button>
+                        )}
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

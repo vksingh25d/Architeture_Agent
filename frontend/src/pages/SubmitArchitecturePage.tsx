@@ -6,7 +6,7 @@ import { Controller, useForm } from 'react-hook-form';
 import { useNavigate } from 'react-router-dom';
 import { z } from 'zod';
 import { api, errorMessage } from '../api/client';
-import { useTemplates } from '../api/hooks';
+import { useStandards, useTemplates } from '../api/hooks';
 import { ErrorAlert, PageHeader, humanize } from '../components/common';
 import { ARCH_TYPES } from './ArchitecturesPage';
 
@@ -24,6 +24,7 @@ const schema = z.object({
   architecture_type: z.enum(ARCH_TYPES as [string, ...string[]]),
   environment: z.enum(['dev', 'test', 'uat', 'prod']),
   template_id: z.string().optional(),
+  applicable_standards: z.array(z.string()),
   document_version: z.string().regex(/^\d{1,3}\.\d{1,3}$/, 'Use a version like 1.0'),
 });
 type FormValues = z.infer<typeof schema>;
@@ -89,13 +90,14 @@ export function DocumentUpload({ architectureId, onUploaded }: { architectureId:
 
 export default function SubmitArchitecturePage() {
   const { data: templates } = useTemplates();
+  const { data: standards } = useStandards();
   const [created, setCreated] = useState<string | null>(null);
   const [uploaded, setUploaded] = useState(0);
   const [error, setError] = useState<unknown>(null);
   const nav = useNavigate();
   const { control, handleSubmit, formState: { errors, isSubmitting } } = useForm<FormValues>({
     resolver: zodResolver(schema),
-    defaultValues: { name: '', description: '', domain: '', application: '', business_owner: '', solution_architect: '', technology_stack: '', architecture_type: 'solution', environment: 'dev', template_id: '', document_version: '1.0' },
+    defaultValues: { name: '', description: '', domain: '', application: '', business_owner: '', solution_architect: '', technology_stack: '', architecture_type: 'solution', environment: 'dev', template_id: '', applicable_standards: [], document_version: '1.0' },
   });
   async function onSubmit(v: FormValues) {
     try {
@@ -133,6 +135,15 @@ export default function SubmitArchitecturePage() {
               <Grid size={{ xs: 12, md: 3 }}>{field('environment', 'Environment', { select: true, children: ['dev', 'test', 'uat', 'prod'].map((t) => <MenuItem key={t} value={t}>{t.toUpperCase()}</MenuItem>) })}</Grid>
               <Grid size={{ xs: 12, md: 4 }}>{field('template_id', 'Architecture template', { select: true, children: [<MenuItem key="" value="">Auto-select by type</MenuItem>, ...(templates ?? []).map((t) => <MenuItem key={t.id} value={t.id} disabled={!t.current_version}>{t.current_version ? `${t.name} v${t.current_version}` : `${t.name} (no effective version)`}</MenuItem>)] })}</Grid>
               <Grid size={{ xs: 12, md: 2 }}>{field('document_version', 'Version')}</Grid>
+              <Grid size={{ xs: 12 }}>
+                <Controller name="applicable_standards" control={control} render={({ field: f }) => (
+                  <TextField select fullWidth label="Applicable standards" helperText="Optional. Adds standards to the template's own list." value={f.value}
+                    onChange={(e) => f.onChange(typeof e.target.value === 'string' ? e.target.value.split(',') : e.target.value)}
+                    slotProps={{ select: { multiple: true, renderValue: (v) => (v as string[]).join(', ') } }}>
+                    {(standards ?? []).map((st) => <MenuItem key={st.standard_id} value={st.standard_id}>{st.standard_id} · {st.name}</MenuItem>)}
+                  </TextField>
+                )} />
+              </Grid>
             </Grid>
           </CardContent>
           <Box sx={{ p: 2, pt: 0, textAlign: 'right' }}><Button type="submit" variant="contained" size="large" disabled={isSubmitting}>Save and continue</Button></Box>
